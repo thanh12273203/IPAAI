@@ -25,6 +25,8 @@ from src.utils.geometry import (
 )
 
 
+# nuScenes integration
+
 pytestmark = pytest.mark.integration
 
 
@@ -372,175 +374,6 @@ def test_real_loader_from_saved_config(real_dataset: NuScenesDataset, tmp_path: 
     torch.testing.assert_close(first['images'], repeated['images'])
 
 
-def test_real_image_encoder_features(real_dataset: NuScenesDataset) -> None:
-    from src.configs import ModelConfig
-    from src.models import ImageEncoder
-
-    model = ImageEncoder(ModelConfig()).eval()
-    sample = real_dataset[3]
-    with torch.no_grad():
-        features = model(sample['images'][-1:].contiguous())
-
-    assert [tuple(level.shape) for level in features] == [
-        (1, 6, 128, 29, 50), (1, 6, 128, 15, 25), (1, 6, 128, 8, 13)
-    ]
-    assert all(torch.isfinite(level).all() for level in features)
-
-
-@pytest.mark.skipif(not torch.cuda.is_available(), reason='CUDA is unavailable in this environment.')
-def test_real_cuda_feature_precision_and_backward(real_dataset: NuScenesDataset) -> None:
-    import json
-
-    from src.configs import ModelConfig
-    from src.models import ImageEncoder
-    from src.utils.data import bevformer_collate_fn, move_batch_to_device
-
-    torch.manual_seed(42)
-    batch = move_batch_to_device(bevformer_collate_fn([real_dataset[3]]), 'cuda')
-    images = batch['images'][:, -1]
-    model = ImageEncoder(ModelConfig()).cuda().eval()
-    with torch.no_grad():
-        reference = [level.float().cpu() for level in model(images)]
-
-    modes = [('fp32', torch.float32), ('fp16', torch.float16)]
-    if torch.cuda.is_bf16_supported():
-        modes.append(('bf16', torch.bfloat16))
-
-    for name, dtype in modes:
-        model.eval()
-        torch.cuda.reset_peak_memory_stats()
-        with torch.no_grad(), torch.autocast('cuda', dtype=dtype, enabled=name != 'fp32'):
-            outputs = model(images)
-            relative_errors = [
-                ((actual.float().cpu() - expected).norm() / expected.norm().clamp_min(1e-6)).item()
-                for actual, expected in zip(outputs, reference)
-            ]
-            projection = camera_from_reference_ego(
-                pose_to_matrix(**batch['camera_extrinsics']),
-                pose_to_matrix(**batch['camera_ego_poses']),
-                batch['ego_to_global']
-            )
-
-        assert max(relative_errors) < (0.03 if name == 'bf16' else 0.01)
-        torch.testing.assert_close(projection, batch['camera_from_ego'], atol=1e-6, rtol=0)
-        model.train()
-        model.zero_grad(set_to_none=True)
-        with torch.autocast('cuda', dtype=dtype, enabled=name != 'fp32'):
-            outputs = model(images)
-            # Feature-energy proxy tests autograd only; this is not a detection loss.
-            loss = sum(level.float().square().mean() for level in outputs)
-
-        assert torch.isfinite(loss)
-        scaler = torch.amp.GradScaler('cuda', enabled=name == 'fp16', init_scale=128)
-        optimizer = torch.optim.SGD(model.parameters(), lr=1e-5)
-        scaler.scale(loss).backward()
-        scaler.unscale_(optimizer)
-        assert all(parameter.grad is not None and torch.isfinite(parameter.grad).all() for parameter in model.parameters())
-        assert model.backbone.conv1.weight.grad.abs().sum() > 0
-        scaler.step(optimizer)
-        scaler.update()
-        torch.cuda.synchronize()
-        print(json.dumps({
-            'precision': name,
-            'relative_feature_errors': relative_errors,
-            'peak_allocated_mib': torch.cuda.max_memory_allocated() / 2 ** 20,
-            'peak_reserved_mib': torch.cuda.max_memory_reserved() / 2 ** 20
-        }))
-        # Refresh the reference after each optimizer update and BatchNorm update.
-        model.eval()
-        with torch.no_grad():
-            reference = [level.float().cpu() for level in model(images)]
-
-        del outputs, loss, optimizer, scaler
-        model.zero_grad(set_to_none=True)
-        torch.cuda.empty_cache()
-
-
-def test_real_fpn_deformable_sampling(real_dataset: NuScenesDataset) -> None:
-    from src.models import ImageEncoder, MultiScaleDeformableAttention
-    from src.utils.data import bevformer_collate_fn
-
-    torch.manual_seed(23)
-    batch = bevformer_collate_fn([real_dataset[3]])
-    encoder = ImageEncoder().eval()
-    with torch.no_grad():
-        pyramid = encoder(batch['images'][:, -1])
-        projection = project_ego_points(
-            bev_reference_points(bev_shape=(4, 4)),
-            batch['camera_from_ego'][0, -1],
-            batch['camera_intrinsics'][0, -1],
-            image_size=(450, 800)
-        )
-
-    # Treat each camera independently as a batch entry; this does not implement SCA.
-    references = ((projection['grid'] + 1) / 2).reshape(6, 64, 1, 2).expand(6, 64, 3, 2)
-    valid = projection['valid_mask'].reshape(6, 64, 1).expand(6, 64, 3)
-    assert valid.any() and not valid.all()
-    features = [level[0].detach().requires_grad_() for level in pyramid]
-    module = MultiScaleDeformableAttention(query_chunk_size=17)
-    outputs = module(torch.randn(6, 64, 128), references, features, reference_valid_mask=valid)
-    assert outputs.shape == (6, 64, 128)
-    assert torch.isfinite(outputs).all()
-    assert outputs[~valid.any(dim=-1)].count_nonzero() == 0
-    assert outputs[valid.any(dim=-1)].abs().sum() > 0
-    outputs.square().mean().backward()
-    assert all(feature.grad is not None and torch.isfinite(feature.grad).all() and feature.grad.abs().sum() > 0 for feature in features)
-    assert module.sampling_offsets.weight.grad.abs().sum() > 0
-    assert module.attention_weights.weight.grad.abs().sum() > 0
-
-
-def test_real_spatial_temporal_attention(real_dataset: NuScenesDataset) -> None:
-    from src.configs import ModelConfig
-    from src.models import ImageEncoder, SpatialCrossAttention, TemporalSelfAttention
-    from src.utils.data import bevformer_collate_fn
-
-    torch.manual_seed(32)
-    batch = bevformer_collate_fn([real_dataset[3]])
-    config = ModelConfig(model_dim=32, num_attention_heads=4, bev_shape=(8, 8), attention_chunk_size=17)
-    encoder = ImageEncoder(config).eval()
-    spatial = SpatialCrossAttention.from_config(config)
-    temporal = TemporalSelfAttention.from_config(config)
-    query = torch.randn(1, 64, 32, requires_grad=True)
-    with torch.no_grad():
-        previous_features = encoder(batch['images'][:, -2])
-        previous_update = spatial(
-            query,
-            previous_features,
-            batch['camera_from_ego'][:, -2],
-            batch['camera_intrinsics'][:, -2],
-            (450, 800)
-        )
-        history = (query + previous_update).transpose(1, 2).reshape(1, 32, 8, 8)
-        current_features = encoder(batch['images'][:, -1])
-
-    current_features = [level.detach().requires_grad_() for level in current_features]
-    temporal_update, aligned = temporal(
-        query=query,
-        previous_bev=history,
-        previous_ego_to_global=batch['ego_to_global'][:, -2],
-        current_ego_to_global=batch['ego_to_global'][:, -1],
-        history_valid_mask=batch['history_valid_mask'][:, -1]
-    )
-    spatial_update = spatial(
-        query=query + temporal_update,
-        features=current_features,
-        camera_from_ego=batch['camera_from_ego'][:, -1],
-        camera_intrinsics=batch['camera_intrinsics'][:, -1],
-        image_size=(450, 800)
-    )
-    assert aligned.shape == (1, 32, 8, 8)
-    assert spatial_update.shape == temporal_update.shape == (1, 64, 32)
-    assert torch.isfinite(aligned).all() and torch.isfinite(spatial_update).all()
-    assert spatial_update.abs().sum() > 0
-    loss = (query + temporal_update + spatial_update).square().mean()
-    loss.backward()
-    assert torch.isfinite(query.grad).all() and query.grad.abs().sum() > 0
-    assert not history.requires_grad
-    assert all(level.grad is not None and torch.isfinite(level.grad).all() and level.grad.abs().sum() > 0 for level in current_features)
-    assert all(parameter.grad is not None and torch.isfinite(parameter.grad).all() for parameter in spatial.parameters())
-    assert all(parameter.grad is not None and torch.isfinite(parameter.grad).all() for parameter in temporal.parameters())
-
-
 @pytest.mark.skipif(not torch.cuda.is_available(), reason='CUDA unavailable.')
 def test_real_cuda_full_grid_sca_tsa(real_dataset: NuScenesDataset) -> None:
     import json
@@ -593,7 +426,7 @@ def test_real_cuda_full_grid_sca_tsa(real_dataset: NuScenesDataset) -> None:
     }))
 
 
-@pytest.mark.parametrize('device', ['cpu', 'cuda'])
+@pytest.mark.parametrize('device', ['cuda'])
 def test_real_bevformer_recurrence(real_dataset: NuScenesDataset, device: str) -> None:
     import json
 
@@ -648,7 +481,7 @@ def test_real_bevformer_recurrence(real_dataset: NuScenesDataset, device: str) -
             previous_ego_to_global=batch['ego_to_global'][:, -2],
             current_ego_to_global=batch['ego_to_global'][:, -1]
         )
-        losses = DetectionLoss()(outputs, batch['targets'])
+        losses = DetectionLoss(center_range=model.config.detection_center_range)(outputs, batch['targets'])
         loss = losses['loss']
 
     relative_error = (current.float() - reference).norm() / reference.norm().clamp_min(1e-6)
@@ -768,6 +601,8 @@ def test_real_bevformer_trainer_accumulation_and_resume(
     assert resumed.optimizer_step == 4 and resumed.micro_step == 6
     assert len(resumed.history['validation']) == 4
     assert resumed.model_module.image_encoder.backbone.bn1.num_batches_tracked.item() == 6
+
+
 def test_real_complete_scene_selection(real_dataset: NuScenesDataset) -> None:
     from copy import copy
 

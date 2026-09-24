@@ -1,17 +1,36 @@
+import json
+import random
 from collections import UserDict
+from dataclasses import replace
 from pathlib import Path
-from typing import Any, Optional
+from types import SimpleNamespace
+from typing import Any, Dict, Optional
 
+import numpy as np
 import pytest
 
 import torch
 from torch import Tensor, nn
-from torch.utils.data import DataLoader, Dataset, RandomSampler, Sampler, SequentialSampler, TensorDataset
+from torch.utils.data import (
+    DataLoader,
+    Dataset,
+    RandomSampler,
+    Sampler,
+    SequentialSampler,
+    TensorDataset
+)
 
-from src.configs import TrainConfig
-from src.engine import Trainer
-from src.utils.data import move_batch_to_device
+from src.configs import BEVFormerTrainConfig, DataConfig, LossConfig, ModelConfig, TrainConfig
+from src.engine import BEVFormerTrainer, Trainer
+from src.engine.overfit import run_overfit, select_overfit_samples
+from src.engine.temporal import temporal_detection_forward
+from src.loss import DetectionLoss
+from src.models import BEVFormer
+from src.utils import set_seed
+from src.utils.data import CAMERA_CHANNELS, move_batch_to_device
 
+
+# Trainer
 
 def _dataset() -> TensorDataset:
     features = torch.tensor(
@@ -22,7 +41,7 @@ def _dataset() -> TensorDataset:
     return TensorDataset(features, labels)
 
 
-def _config(
+def _base_config(
     logging_dir: Path,
     scheduler_interval: str = 'validation'
 ) -> TrainConfig:
@@ -56,13 +75,14 @@ class CustomLoaderTrainer(Trainer):
         )
 
 
-def test_base_trainer_keeps_tuple_batch_contract(tmp_path: Path) -> None:
+def test_base_trainer_keeps_tuple_batch_contract(tmp_path: Path, monkeypatch: Any) -> None:
+    monkeypatch.chdir(tmp_path)
     dataset = _dataset()
     trainer = Trainer(
         nn.Linear(2, 2),
         dataset,
         dataset,
-        config=_config(tmp_path)
+        config=_base_config(tmp_path)
     )
 
     history, _ = trainer.train()
@@ -72,6 +92,7 @@ def test_base_trainer_keeps_tuple_batch_contract(tmp_path: Path) -> None:
     assert trainer.train_loader.batch_size == 1
     assert trainer.train_loader.num_workers == 0
     assert not trainer.train_loader.pin_memory and not trainer.train_loader.drop_last
+    assert not Path(trainer.outputs_dir).exists()
     assert history['scheduler_interval'] == 'validation'
     assert len(history['train_loss']) == 2
     assert len(history['val_loss']) == 2
@@ -84,7 +105,7 @@ def test_dataloader_hook_can_supply_custom_collate_function(tmp_path: Path) -> N
         dataset,
         dataset,
         test_dataset=dataset,
-        config=_config(tmp_path)
+        config=_base_config(tmp_path)
     )
 
     assert [shuffle for _, _, shuffle in trainer.loader_calls] == [True, False, False]
@@ -104,7 +125,7 @@ def test_move_batch_to_device_recurses_without_moving_metadata(
         nn.Linear(2, 2),
         dataset,
         dataset,
-        config=_config(tmp_path),
+        config=_base_config(tmp_path),
         pin_memory=pin_memory
     )
     batch = {
@@ -139,10 +160,9 @@ def test_move_batch_to_device_recurses_without_moving_metadata(
 
 
 @pytest.mark.parametrize(
-    ('scheduler_interval', 'expected_last_epoch'),
-    [('optimizer_step', 8), ('epoch', 2), ('validation', 2)]
+    'scheduler_interval,expected_last_epoch,eval_steps',
+    [('optimizer_step', 8, 3), ('epoch', 2, 3), ('validation', 2, 0), ('validation', 4, 2)]
 )
-@pytest.mark.parametrize('eval_steps', [0, 2, 3])
 def test_scheduler_interval_controls_scheduler_cadence(
     tmp_path: Path,
     scheduler_interval: str,
@@ -150,7 +170,7 @@ def test_scheduler_interval_controls_scheduler_cadence(
     eval_steps: int
 ) -> None:
     dataset = _dataset()
-    config = _config(tmp_path, scheduler_interval=scheduler_interval)
+    config = _base_config(tmp_path, scheduler_interval=scheduler_interval)
     if eval_steps:
         config.eval_strategy = 'steps'
         config.eval_steps = eval_steps
@@ -172,7 +192,7 @@ def test_scheduler_interval_controls_scheduler_cadence(
 
 def test_checkpoint_rejects_scheduler_interval_change(tmp_path: Path) -> None:
     dataset = _dataset()
-    checkpoint_config = _config(tmp_path, scheduler_interval='optimizer_step')
+    checkpoint_config = _base_config(tmp_path, scheduler_interval='optimizer_step')
     checkpoint_config.save_ckpt = True
     trainer = Trainer(
         nn.Linear(2, 2),
@@ -186,7 +206,7 @@ def test_checkpoint_rejects_scheduler_interval_change(tmp_path: Path) -> None:
         nn.Linear(2, 2),
         dataset,
         dataset,
-        config=_config(tmp_path, scheduler_interval='epoch')
+        config=_base_config(tmp_path, scheduler_interval='epoch')
     )
 
     with pytest.raises(ValueError, match='scheduler_interval'):
@@ -205,7 +225,7 @@ class DeviceHookTrainer(Trainer):
 
 def test_device_hook_runs_in_training_validation_and_testing(tmp_path: Path) -> None:
     dataset = _dataset()
-    config = _config(tmp_path)
+    config = _base_config(tmp_path)
     config.num_epochs = 1
     config.eval_strategy = 'steps'
     config.eval_steps = 2
@@ -222,20 +242,22 @@ def test_device_hook_runs_in_training_validation_and_testing(tmp_path: Path) -> 
     trainer.train()
     assert trainer.batch_modes == [True] * 2 + [False] * 4 + [True] * 2 + [False] * 4
     trainer.batch_modes.clear()
-    trainer.evaluate('cross_entropy')
+    plot_calls = []
+    trainer.evaluate('cross_entropy', plot=lambda targets, predictions, *, savefig: plot_calls.append(savefig))
+    assert plot_calls == [None]
     assert trainer.batch_modes == [False] * 4
 
 
 @pytest.mark.parametrize('interval', ['optimizer_step', 'epoch'])
 def test_plateau_rejects_non_validation_interval(tmp_path: Path, interval: str) -> None:
-    config = _config(tmp_path, scheduler_interval=interval)
+    config = _base_config(tmp_path, scheduler_interval=interval)
     config.scheduler = {'name': 'reduce_lr_on_plateau', 'kwargs': {}}
     with pytest.raises(ValueError, match='requires.*validation'):
         Trainer(nn.Linear(2, 2), _dataset(), _dataset(), config=config)
 
 
 def test_plateau_uses_validation_loss_and_requires_metrics(tmp_path: Path) -> None:
-    config = _config(tmp_path)
+    config = _base_config(tmp_path)
     config.scheduler = {'name': 'reduce_lr_on_plateau', 'kwargs': {'patience': 0, 'factor': 0.5}}
     trainer = Trainer(nn.Linear(2, 2), _dataset(), _dataset(), config=config)
     trainer._step_scheduler('optimizer_step')
@@ -249,7 +271,7 @@ def test_plateau_uses_validation_loss_and_requires_metrics(tmp_path: Path) -> No
 
 
 def test_epoch_scheduler_is_saved_at_step_validation_boundary(tmp_path: Path) -> None:
-    config = _config(tmp_path, scheduler_interval='epoch')
+    config = _base_config(tmp_path, scheduler_interval='epoch')
     config.num_epochs = 1
     config.save_ckpt = True
     config.eval_strategy = 'steps'
@@ -271,7 +293,7 @@ def test_epoch_scheduler_is_saved_at_step_validation_boundary(tmp_path: Path) ->
 
 
 def test_validation_restores_mode_after_failure(tmp_path: Path) -> None:
-    trainer = Trainer(nn.Linear(2, 2), _dataset(), _dataset(), config=_config(tmp_path))
+    trainer = Trainer(nn.Linear(2, 2), _dataset(), _dataset(), config=_base_config(tmp_path))
 
     def fail(outputs: Any, targets: Any) -> None:
         raise RuntimeError('Deliberate validation failure')
@@ -282,3 +304,697 @@ def test_validation_restores_mode_after_failure(tmp_path: Path) -> None:
         trainer._run_validation_loop()
 
     assert trainer.model.training
+
+
+@pytest.mark.parametrize('interrupt_batch', [1, 4])
+def test_sigint_checkpoint_resumes_at_completed_batch(tmp_path: Path, interrupt_batch: int) -> None:
+    import signal
+
+    dataset = _dataset()
+    config = _base_config(tmp_path)
+    config.save_ckpt = True
+    config.scheduler_interval = 'epoch'
+    model = nn.Linear(2, 2)
+    initial = {name: value.clone() for name, value in model.state_dict().items()}
+    trainer = Trainer(model, dataset, dataset, config=config, device=torch.device('cpu'))
+    trainer.train_loader = DataLoader(dataset, batch_size=1, shuffle=False)
+    original = model.forward
+    calls = 0
+
+    def forward(inputs: Tensor) -> Tensor:
+        nonlocal calls
+        calls += 1
+        if calls == interrupt_batch:
+            signal.raise_signal(signal.SIGINT)
+
+        return original(inputs)
+
+    model.forward = forward
+    previous_handler = signal.getsignal(signal.SIGINT)
+    trainer.train()
+    assert signal.getsignal(signal.SIGINT) == previous_handler
+    checkpoint = torch.load(trainer.checkpoint_path, weights_only=True)
+    assert checkpoint['global_step'] == interrupt_batch
+    resumed = Trainer(nn.Linear(2, 2), dataset, dataset, config=config, device=torch.device('cpu'))
+    resumed.train_loader = DataLoader(dataset, batch_size=1, shuffle=False)
+    resumed.load_checkpoint(trainer.checkpoint_path)
+    resumed.train()
+    reference_model = nn.Linear(2, 2)
+    reference_model.load_state_dict(initial)
+    reference = Trainer(reference_model, dataset, dataset, config=config, device=torch.device('cpu'))
+    reference.train_loader = DataLoader(dataset, batch_size=1, shuffle=False)
+    reference.train()
+    for actual, expected in zip(resumed.model.parameters(), reference.model.parameters()):
+        torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+
+    assert resumed.scheduler.state_dict() == reference.scheduler.state_dict()
+
+
+def test_one_progress_bar_spans_all_epochs(tmp_path: Path, monkeypatch: Any) -> None:
+    import importlib
+    from unittest.mock import MagicMock
+
+    module = importlib.import_module('src.engine.trainer')
+    factory = MagicMock()
+    monkeypatch.setattr(module, 'tqdm', factory)
+    config = _base_config(tmp_path)
+    config.progress_bar = True
+    dataset = _dataset()
+    trainer = Trainer(nn.Linear(2, 2), dataset, dataset, config=config, device=torch.device('cpu'))
+    trainer.train()
+    factory.assert_called_once()
+    assert factory.call_args.kwargs['total'] == 8
+    assert factory.call_args.kwargs['initial'] == 0
+    assert factory.return_value.update.call_count == 8
+    factory.return_value.close.assert_called_once()
+
+
+# Temporal
+
+def _batch() -> Dict[str, Any]:
+    transforms = torch.eye(4).repeat(1, 2, 6, 1, 1)
+    transforms[..., 2, 3] = 10
+    return {
+        'images': torch.randn(1, 2, 6, 3, 64, 64, requires_grad=True),
+        'camera_from_ego': transforms,
+        'camera_intrinsics': torch.tensor([[20., 0., 32.], [0., 20., 32.], [0., 0., 1.]]).repeat(1, 2, 6, 1, 1),
+        'ego_to_global': torch.eye(4).repeat(1, 2, 1, 1),
+        'previous_valid_mask': torch.tensor([[False, True]]),
+        'targets': [{
+            'labels': torch.tensor([0]),
+            'encoded_boxes': torch.tensor([[0.5, 0.5, 0.5, 0., 0., 0., 0., 1.]]),
+            'boxes': torch.tensor([[0., 0., -1., 1., 1., 1., 0.]])
+        }]
+    }
+
+
+def test_history_has_no_gradient_and_preserves_frozen_batch_norm() -> None:
+    torch.manual_seed(5)
+    model = BEVFormer(ModelConfig(model_dim=16, bev_shape=(4, 4), num_object_queries=4, num_decoder_layers=1, ffn_dim=32, decoder_ffn_dim=32, freeze_batch_norm=True, encoder_dropout=0., decoder_dropout=0.))
+    batch = _batch()
+    model.train()
+    before = model.image_encoder.backbone.bn1.running_mean.clone()
+    output = temporal_detection_forward(model, batch)
+    assert model.training
+    DetectionLoss(center_range=model.config.detection_center_range)(output, batch['targets'])['loss'].backward()
+    assert batch['images'].grad[:, 0].count_nonzero() == 0
+    assert batch['images'].grad[:, 1].abs().sum() > 0
+    torch.testing.assert_close(model.image_encoder.backbone.bn1.running_mean, before)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason='CUDA unavailable.')
+@pytest.mark.parametrize('dtype', [torch.float16, torch.bfloat16])
+def test_temporal_autocast_preserves_dtype_gradients_and_batch_norm(dtype: torch.dtype) -> None:
+    if dtype == torch.bfloat16 and not torch.cuda.is_bf16_supported():
+        pytest.skip('BF16 unavailable.')
+
+    torch.manual_seed(5)
+    model = BEVFormer(
+        ModelConfig(
+            model_dim=16,
+            bev_shape=(4, 4),
+            num_object_queries=4,
+            num_decoder_layers=1,
+            ffn_dim=32,
+            decoder_ffn_dim=32,
+            freeze_batch_norm=False,
+            encoder_dropout=0.,
+            decoder_dropout=0.
+        )
+    ).cuda().train()
+    batch = move_batch_to_device(_batch(), 'cuda')
+    batch['images'] = batch['images'].detach().requires_grad_()
+    observed = []
+
+    def record(module: nn.Module, inputs: Any, output: Tensor) -> None:
+        observed.append((output.dtype, output.requires_grad))
+
+    handle = model.image_encoder.backbone.conv1.register_forward_hook(record)
+    try:
+        with torch.autocast('cuda', dtype=dtype):
+            output = temporal_detection_forward(model, batch)
+            loss = DetectionLoss(center_range=model.config.detection_center_range)(output, batch['targets'])['loss']
+
+        loss.backward()
+    finally:
+        handle.remove()
+
+    assert observed == [(dtype, False), (dtype, True)]
+    assert model.training
+    for module in model.image_encoder.backbone.modules():
+        if isinstance(module, nn.BatchNorm2d):
+            assert module.num_batches_tracked.item() == 1
+
+    assert batch['images'].grad[:, 0].count_nonzero() == 0
+    assert batch['images'].grad[:, 1].abs().sum() > 0
+    for component in (model.image_encoder.backbone, model.image_encoder.fpn, model.bev_encoder, model.detection_head):
+        gradients = [parameter.grad for parameter in component.parameters() if parameter.grad is not None]
+        assert gradients and all(torch.isfinite(gradient).all() for gradient in gradients)
+        assert any(gradient.count_nonzero() > 0 for gradient in gradients)
+
+
+# BEVFormer trainer
+
+class TemporalSamples(Dataset):
+    def __init__(self, count: int = 3, varied: bool = False) -> None:
+        self.count = count
+        self.varied = varied
+
+    def __len__(self) -> int:
+        return self.count
+
+    def __getitem__(self, index: int) -> Dict[str, Any]:
+        poses = {
+            'translation': torch.zeros(2, 3),
+            'rotation_wxyz': torch.tensor([1., 0., 0., 0.]).repeat(2, 1)
+        }
+        cameras = {
+            'translation': torch.tensor([0., 0., -10.]).repeat(2, 6, 1),
+            'rotation_wxyz': torch.tensor([1., 0., 0., 0.]).repeat(2, 6, 1)
+        }
+        return {
+            'images': torch.ones(2, 6, 3, 32, 32) * (index + 1 if self.varied else 1),
+            'camera_channels': CAMERA_CHANNELS,
+            'history_valid_mask': torch.ones(1, dtype=torch.bool),
+            'camera_intrinsics': torch.tensor([[20., 0., 16.], [0., 20., 16.], [0., 0., 1.]]).repeat(2, 6, 1, 1),
+            'ego_poses': poses,
+            'camera_extrinsics': cameras,
+            'camera_ego_poses': {
+                'translation': torch.zeros(2, 6, 3),
+                'rotation_wxyz': torch.tensor([1., 0., 0., 0.]).repeat(2, 6, 1)
+            },
+            'sample_token': str(index),
+            'scene_token': 'test-scene',
+            'targets': {
+                'centers_global': torch.tensor([[0., 0., 0.]]),
+                'sizes_wlh': torch.tensor([[1., 1., 1.]]),
+                'rotations_global_wxyz': torch.tensor([[1., 0., 0., 0.]]),
+                'labels': torch.zeros(1, dtype=torch.int64),
+                'annotation_tokens': [str(index)]
+            }
+        }
+
+
+class ImageSamples(TemporalSamples):
+    def __getitem__(self, index: int) -> Dict[str, Any]:
+        sample = super().__getitem__(index)
+        sample['images'] = torch.randn(2, 6, 3, 32, 32, generator=torch.Generator().manual_seed(index))
+        return sample
+
+
+class ScalarDetector(nn.Module):
+    def __init__(self, dropout: float = 0.) -> None:
+        super().__init__()
+        self.weight = nn.Parameter(torch.tensor(1.))
+        self.dropout = nn.Dropout(dropout)
+        self.config = ModelConfig()
+        self.image_encoder = SimpleNamespace(backbone=SimpleNamespace(initialization={'source': 'test'}))
+        self.detection_head = SimpleNamespace(decode=self.decode)
+
+    def forward(self, images: Tensor, only_bev: bool = False, **kwargs: Any) -> Any:
+        values = self.dropout(images[:, 0, 0, 0, 0]) * self.weight
+        return {'value': values}, values.detach()
+
+    def decode(self, outputs: Dict[str, Tensor]) -> Any:
+        return [{
+            'boxes': torch.tensor([[0., 0., 0., 1., 1., 1., 0.]]),
+            'labels': torch.tensor([0]),
+            'scores': torch.tensor([0.9])
+        } for _ in outputs['value']]
+
+
+class SquaredLoss(nn.Module):
+    def forward(self, predictions: Dict[str, Tensor], targets: Any) -> Dict[str, Tensor]:
+        loss = predictions['value'].square().mean()
+        return {'loss': loss, 'loss_cls': loss, 'loss_bbox': loss * 0}
+
+
+class AnalyticTrainer(BEVFormerTrainer):
+    def _build_criterion(self, config: Dict) -> nn.Module:
+        return SquaredLoss()
+
+
+def _bevformer_config(path: Path, **kwargs: Any) -> BEVFormerTrainConfig:
+    return BEVFormerTrainConfig(
+        logging_dir=str(path),
+        precision='fp32',
+        optimizer={'name': 'sgd', 'kwargs': {'lr': 0.1}},
+        progress_bar=False,
+        **kwargs
+    )
+
+
+def _trainer(path: Path, **kwargs: Any) -> AnalyticTrainer:
+    return AnalyticTrainer(
+        ScalarDetector(),
+        TemporalSamples(),
+        TemporalSamples(),
+        DataConfig(history_frames=1, image_size=(32, 32)),
+        config=_bevformer_config(path, **kwargs),
+        device='cpu'
+    )
+
+
+def test_partial_accumulation_is_mean_not_underweighted(tmp_path: Path) -> None:
+    trainer = _trainer(tmp_path, gradient_accumulation_steps=2)
+    assert isinstance(trainer, Trainer)
+    trainer.train()
+    assert trainer.micro_step == 3 and trainer.optimizer_step == 2
+    assert trainer.model_module.weight.item() == pytest.approx(0.64)
+    assert not trainer.scaler.is_enabled()
+    assert trainer.history['validation'][-1]['val_loss'] == pytest.approx(0.64 ** 2)
+    assert {path.name for path in trainer.run_dir.iterdir()} == {'config.json', 'environment.json', 'updates.jsonl'}
+    checkpoint = torch.load(trainer.checkpoint_path, weights_only=True)
+    assert checkpoint['epoch'] == 1 and checkpoint['batch_offset'] == 0
+    assert checkpoint['micro_step'] == 3 and checkpoint['optimizer_step'] == 2
+    assert checkpoint['history'] == trainer.history
+
+
+@pytest.mark.parametrize('interval,expected', [('optimizer_step', 4), ('epoch', 2), ('validation', 4)])
+def test_scheduler_uses_optimizer_steps_with_accumulation(tmp_path: Path, interval: str, expected: int) -> None:
+    trainer = _trainer(
+        tmp_path,
+        num_epochs=2,
+        gradient_accumulation_steps=2,
+        scheduler={'name': 'exponential_lr', 'kwargs': {'gamma': 0.9}},
+        scheduler_interval=interval,
+        eval_strategy='steps',
+        eval_steps=1
+    )
+    trainer.train()
+    assert trainer.micro_step == 6 and trainer.optimizer_step == 4
+    assert trainer.scheduler.last_epoch == expected
+    assert trainer.optimizer.param_groups[0]['lr'] == pytest.approx(0.1 * 0.9 ** expected)
+
+
+def test_mid_epoch_resume_matches_uninterrupted_dropout_run(tmp_path: Path) -> None:
+    data = DataConfig(history_frames=1, image_size=(32, 32))
+    dataset = TemporalSamples(5, varied=True)
+    config = _bevformer_config(
+        tmp_path,
+        num_epochs=2,
+        gradient_accumulation_steps=2,
+        scheduler={'name': 'exponential_lr', 'kwargs': {'gamma': 0.9}},
+        scheduler_interval='optimizer_step',
+        eval_strategy='steps',
+        eval_steps=1
+    )
+    set_seed(config.seed, deterministic=False)
+    full = AnalyticTrainer(ScalarDetector(0.25), dataset, dataset, data, config=config, device='cpu')
+    full.train()
+    set_seed(config.seed, deterministic=False)
+    interrupted = AnalyticTrainer(
+        ScalarDetector(0.25),
+        dataset,
+        dataset,
+        data,
+        config=replace(config, max_optimizer_steps=1),
+        device='cpu'
+    )
+    interrupted.train()
+    resumed = AnalyticTrainer(ScalarDetector(0.25), dataset, dataset, data, config=config, device='cpu')
+    resumed.load_checkpoint(interrupted.checkpoint_path)
+    assert resumed._batch_offset == 2
+    resumed.train()
+    torch.testing.assert_close(resumed.model_module.weight, full.model_module.weight, rtol=0, atol=0)
+    assert resumed.optimizer_step == full.optimizer_step == 6
+    assert resumed.micro_step == full.micro_step == 10
+    assert resumed.scheduler.state_dict() == full.scheduler.state_dict()
+    assert resumed.history == full.history
+
+
+def test_checkpoint_rejects_changed_accumulation(tmp_path: Path) -> None:
+    trainer = _trainer(tmp_path)
+    trainer.save_checkpoint(0)
+    other = _trainer(tmp_path, gradient_accumulation_steps=2)
+    with pytest.raises(ValueError, match='gradient_accumulation_steps'):
+        other.load_checkpoint(trainer.checkpoint_path)
+
+
+@pytest.mark.parametrize('device,precision', [('cpu', 'fp32'), ('cuda', 'fp16'), ('cuda', 'bf16')])
+def test_actual_bevformer_training_and_evaluation(tmp_path: Path, device: str, precision: str) -> None:
+    if device == 'cuda' and not torch.cuda.is_available():
+        pytest.skip('CUDA unavailable.')
+    if precision == 'bf16' and not torch.cuda.is_bf16_supported():
+        pytest.skip('BF16 unavailable.')
+
+    torch.manual_seed(5)
+    model = BEVFormer(
+        ModelConfig(
+            model_dim=16,
+            bev_shape=(4, 4),
+            bev_range=(-4., -4., 4., 4.),
+            num_object_queries=4,
+            num_decoder_layers=1,
+            ffn_dim=32,
+            decoder_ffn_dim=32,
+            encoder_dropout=0.,
+            decoder_dropout=0.
+        )
+    )
+    dataset = ImageSamples(2)
+    config = replace(_bevformer_config(tmp_path, gradient_accumulation_steps=2, save_fig=True), precision=precision)
+    trainer = BEVFormerTrainer(
+        model,
+        dataset,
+        dataset,
+        DataConfig(history_frames=1, image_size=(32, 32), center_range=(-4., -4., -5., 4., 4., 3.)),
+        config=config,
+        test_dataset=dataset,
+        device=device
+    )
+    trainer.outputs_dir = str(tmp_path / 'outputs')
+    before = model.image_encoder.backbone.conv1.weight.detach().clone()
+    assert trainer.criterion.matcher.center_scale[:3] == (8., 8., 8.)
+    trainer.train()
+    assert trainer.optimizer_step == 1 and trainer.micro_step == 2
+    assert not torch.equal(before, model.image_encoder.backbone.conv1.weight)
+    assert model.image_encoder.backbone.bn1.num_batches_tracked.item() == 2
+    result = trainer.evaluate()
+    assert result['metrics']['NDS'] is None
+    assert set(result['predictions']) == {'0', '1'}
+    assert trainer.scaler.is_enabled() == (precision == 'fp16')
+    assert torch.isfinite(torch.tensor(result['losses']['loss']))
+    assert json.loads((trainer.run_dir / 'config.json').read_text())['train']['precision'] == precision
+    figure_dir = Path(trainer.outputs_dir) / trainer.run_name
+    assert (figure_dir / 'validation_bev.png').exists()
+    assert (figure_dir / 'test_bev.png').exists()
+    assert not (trainer.run_dir / 'validation_bev.png').exists()
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason='CUDA unavailable.')
+def test_fp16_overflow_skips_parameter_and_scheduler_updates(tmp_path: Path) -> None:
+    dataset = TemporalSamples()
+    trainer = AnalyticTrainer(
+        ScalarDetector(),
+        dataset,
+        dataset,
+        DataConfig(history_frames=1, image_size=(32, 32)),
+        config=replace(
+            _bevformer_config(
+                tmp_path,
+                scheduler={'name': 'exponential_lr', 'kwargs': {'gamma': 0.9}},
+                scheduler_interval='optimizer_step'
+            ),
+            precision='fp16'
+        ),
+        device='cuda'
+    )
+    handle = trainer.model_module.weight.register_hook(lambda gradient: torch.full_like(gradient, float('inf')))
+    try:
+        trainer.train()
+    finally:
+        handle.remove()
+
+    assert trainer.micro_step == 3 and trainer.optimizer_step == 0
+    assert trainer.skipped_updates == 3
+    assert trainer.scheduler.last_epoch == 0
+    assert trainer.model_module.weight.item() == 1.
+    assert trainer.scaler.get_scale() == 16.
+    updates = [json.loads(line) for line in (trainer.run_dir / 'updates.jsonl').read_text().splitlines()]
+    assert all(not row['updated'] and row['gradient_norm'] is None for row in updates)
+
+
+@pytest.mark.parametrize('options', [
+    {'epoch': 1},
+    {'global_step': 1},
+    {'epoch_progress': 0.5},
+    {'epoch_state': {'count': 1, 'losses': {}}}
+])
+def test_checkpoint_rejects_ignored_compatibility_arguments(tmp_path: Path, options: Dict[str, Any]) -> None:
+    trainer = _trainer(tmp_path)
+    with pytest.raises(ValueError, match='internal state'):
+        trainer.save_checkpoint(**options)
+
+    trainer.save_checkpoint()
+    trainer.save_checkpoint(epoch=0, global_step=0, epoch_progress=0., epoch_state={'count': 0, 'losses': {}})
+
+
+def test_trainer_construction_does_not_reseed_global_rng(tmp_path: Path) -> None:
+    from src.engine.bevformer_trainer import _rng_state, _restore_rng
+
+    set_seed(19, deterministic=False)
+    state = _rng_state()
+    expected = torch.rand(4)
+    _restore_rng(state)
+    trainer = _trainer(tmp_path, seed=999)
+    torch.testing.assert_close(torch.rand(4), expected, rtol=0, atol=0)
+    assert not trainer._contract['rng_policy']['deterministic_algorithms']
+
+
+def test_fixed_order_and_fp32_validation_policy(tmp_path: Path) -> None:
+    trainer = _trainer(
+        tmp_path,
+        shuffle_train=False,
+        validation_precision='fp32',
+        validate_at_epoch_end=False,
+        num_epochs=2,
+        eval_strategy='steps',
+        eval_steps=4,
+        max_optimizer_steps=6
+    )
+    assert [batch['sample_tokens'][0] for batch in trainer.train_loader] == ['0', '1', '2']
+    trainer.train()
+    assert [row['step'] for row in trainer.history['validation']] == [4, 6]
+
+
+class StochasticSamples(TemporalSamples):
+    def __getitem__(self, index: int) -> Dict[str, Any]:
+        sample = super().__getitem__(index)
+        sample['images'] *= torch.rand(())
+        return sample
+
+
+def test_validation_does_not_consume_training_rng(tmp_path: Path) -> None:
+    trainer = AnalyticTrainer(
+        ScalarDetector(),
+        TemporalSamples(),
+        StochasticSamples(),
+        DataConfig(history_frames=1, image_size=(32, 32)),
+        config=_bevformer_config(tmp_path),
+        device='cpu'
+    )
+    before = torch.get_rng_state().clone()
+    trainer._run_validation_loop()
+    assert torch.equal(before, torch.get_rng_state())
+
+
+def test_resume_rejects_changed_rng_policy(tmp_path: Path) -> None:
+    original = torch.are_deterministic_algorithms_enabled()
+    try:
+        torch.use_deterministic_algorithms(False)
+        trainer = _trainer(tmp_path)
+        trainer.save_checkpoint()
+        torch.use_deterministic_algorithms(True)
+        resumed = _trainer(tmp_path)
+        with pytest.raises(ValueError, match='rng_policy'):
+            resumed.load_checkpoint(trainer.checkpoint_path)
+    finally:
+        torch.use_deterministic_algorithms(original)
+
+
+@pytest.mark.parametrize(
+    'mode,shuffle,resume_at',
+    [('rebuild', False, 2), ('rebuild', True, 3), ('saved_run', False, 3), ('saved_run', True, 2)]
+)
+def test_overfit_resume_rebuilds_trainer_and_continues_next_frame(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    mode: str,
+    shuffle: bool,
+    resume_at: int
+) -> None:
+    from src.engine.overfit import restore_overfit_checkpoint, run_overfit, select_overfit_samples
+
+    dataset = select_overfit_samples(TemporalSamples(varied=True), [0, 1, 2])
+
+    def make_trainer() -> AnalyticTrainer:
+        return AnalyticTrainer(
+            ScalarDetector(dropout=0.2),
+            dataset,
+            dataset,
+            DataConfig(history_frames=1, image_size=(32, 32)),
+            config=_bevformer_config(tmp_path, num_epochs=2, max_optimizer_steps=6, shuffle_train=shuffle),
+            device='cpu'
+        )
+
+    def measure(*args: Any) -> Dict[str, float]:
+        return {'loss': 1., 'loss_cls': 1., 'loss_bbox': 1., 'matched_xy_error_m': 1., 'matched_recall_2m': 1., 'matched_class_accuracy': 1.}
+
+    monkeypatch.setattr('src.engine.overfit.measure_overfit', measure)
+    set_seed(42, deterministic=False)
+    uninterrupted = make_trainer()
+    uninterrupted.train()
+    expected = uninterrupted.model_module.weight.detach().clone()
+    expected_records = [json.loads(line) for line in (uninterrupted.run_dir / 'updates.jsonl').read_text().splitlines()]
+    expected_tokens = [record['sample_tokens'] for record in expected_records]
+    set_seed(42, deterministic=False)
+    trainer = make_trainer()
+    if mode == 'rebuild':
+        report = run_overfit(trainer, trainer.val_loader, tmp_path, resume_at=resume_at, trainer_factory=make_trainer)
+    else:
+        trainer.train_config.max_optimizer_steps = resume_at
+        run_overfit(trainer, trainer.val_loader, tmp_path)
+        original_baseline = (tmp_path / 'initial.json').read_bytes()
+        resumed = make_trainer()
+        restore_overfit_checkpoint(resumed, trainer.checkpoint_path, tmp_path)
+        report = run_overfit(resumed, resumed.val_loader, tmp_path)
+        assert (tmp_path / 'initial.json').read_bytes() == original_baseline
+
+    checkpoint = torch.load(report['checkpoint_path'], weights_only=True)
+    torch.testing.assert_close(checkpoint['model_state_dict']['weight'], expected, atol=0, rtol=0)
+    assert report['steps'] == 6 and report['micro_steps'] == 6
+    verification = json.loads((tmp_path / 'resume_verification.json').read_text())
+    assert verification['batch_offset'] == resume_at % len(dataset)
+    assert verification['next_sample_token'] == expected_tokens[resume_at][0]
+    assert verification['rng_equal']
+    assert verification['continued_with_expected_frame']
+    records = [json.loads(line) for line in (Path(report['trainer_run_dir']) / 'updates.jsonl').read_text().splitlines()]
+    assert [record['sample_tokens'] for record in records] == expected_tokens
+
+
+def test_resume_rejects_legacy_or_changed_loss_objective(tmp_path: Path) -> None:
+    trainer = _trainer(tmp_path)
+    trainer.save_checkpoint()
+    state = torch.load(trainer.checkpoint_path, weights_only=True)
+    state['contract']['loss'].pop('objective_version')
+    path = tmp_path / 'legacy.pt'
+    torch.save(state, path)
+    with pytest.raises(ValueError, match='loss'):
+        trainer.load_checkpoint(str(path))
+
+    state['contract']['loss']['objective_version'] = LossConfig().objective_version
+    state['contract']['loss']['matching_box_code_weights'] = (0.5,) * 8
+    torch.save(state, path)
+    with pytest.raises(ValueError, match='loss'):
+        trainer.load_checkpoint(str(path))
+
+
+def test_progress_and_console_keep_full_disk_diagnostics(tmp_path: Path, monkeypatch: Any, capsys: Any) -> None:
+    import importlib
+    from unittest.mock import MagicMock
+
+    module = importlib.import_module('src.engine.bevformer_trainer')
+    progress = MagicMock()
+    progress.__enter__.return_value = progress
+    factory = MagicMock(return_value=progress)
+    factory.write.side_effect = print
+    monkeypatch.setattr(module, 'tqdm', factory)
+    dataset = TemporalSamples(3)
+    trainer = AnalyticTrainer(
+        ScalarDetector(),
+        dataset,
+        dataset,
+        DataConfig(history_frames=1, image_size=(32, 32)),
+        config=_bevformer_config(tmp_path, num_epochs=2, logging_steps=1, gradient_accumulation_steps=2),
+        device='cpu'
+    )
+    trainer.progress_bar = True
+    trainer.train()
+    factory.assert_called_once()
+    assert factory.call_args.kwargs['total'] == 6
+    assert factory.call_args.kwargs['initial'] == 0
+    assert factory.call_args.kwargs['disable'] is False
+    assert progress.update.call_count == 6
+    progress.__exit__.assert_called_once()
+    console = capsys.readouterr().out
+    hidden = ('sample_tokens', 'updated', 'gradient_norm', 'scale', 'peak_allocated_mib', 'peak_reserved_mib')
+    assert all(name not in console for name in hidden)
+    assert 'optimizer_step=2' in console and 'loss=' in console
+    assert all(len(line) <= 100 for line in console.splitlines())
+    records = [json.loads(line) for line in (trainer.run_dir / 'updates.jsonl').read_text().splitlines()]
+    assert all(name in records[-1] for name in hidden)
+
+
+@pytest.mark.parametrize('interrupt_forward', [1, 5])
+def test_sigint_finishes_window_and_resumes(tmp_path: Path, interrupt_forward: int) -> None:
+    import signal
+
+    reference = _trainer(tmp_path / 'reference', gradient_accumulation_steps=2)
+    reference.train()
+    trainer = _trainer(tmp_path / 'interrupted', gradient_accumulation_steps=2)
+    original = trainer.model.forward
+    calls = 0
+
+    def forward(*args: Any, **kwargs: Any) -> Any:
+        nonlocal calls
+        calls += 1
+        if calls == interrupt_forward:
+            signal.raise_signal(signal.SIGINT)
+
+        return original(*args, **kwargs)
+
+    trainer.model.forward = forward
+    previous_handler = signal.getsignal(signal.SIGINT)
+    trainer.train()
+    assert signal.getsignal(signal.SIGINT) == previous_handler
+    assert trainer._window_count == 0
+    checkpoint = torch.load(trainer.checkpoint_path, weights_only=True)
+    assert checkpoint['micro_step'] == (2 if interrupt_forward == 1 else 3)
+    resumed = _trainer(tmp_path / 'resumed', gradient_accumulation_steps=2)
+    resumed.load_checkpoint(trainer.checkpoint_path)
+    resumed.train()
+    torch.testing.assert_close(resumed.model.weight, reference.model.weight, rtol=0, atol=0)
+    assert resumed.optimizer_step == reference.optimizer_step
+
+
+def test_second_sigint_forces_exit_and_restores_handler(tmp_path: Path) -> None:
+    import signal
+
+    trainer = _trainer(tmp_path)
+    previous_handler = signal.getsignal(signal.SIGINT)
+    with pytest.raises(KeyboardInterrupt):
+        with trainer._interrupt_guard():
+            signal.raise_signal(signal.SIGINT)
+            assert trainer._stop_requested
+            signal.raise_signal(signal.SIGINT)
+
+    assert signal.getsignal(signal.SIGINT) == previous_handler
+    assert not Path(trainer.checkpoint_path).exists()
+
+
+def test_resumed_progress_uses_global_batch_position(tmp_path: Path, monkeypatch: Any) -> None:
+    import importlib
+    from unittest.mock import MagicMock
+
+    trainer = _trainer(tmp_path / 'initial', num_epochs=2, gradient_accumulation_steps=2, max_optimizer_steps=1)
+    trainer.train()
+    resumed = _trainer(tmp_path / 'resumed', num_epochs=2, gradient_accumulation_steps=2)
+    resumed.load_checkpoint(trainer.checkpoint_path)
+    resumed.progress_bar = True
+    module = importlib.import_module('src.engine.bevformer_trainer')
+    progress = MagicMock()
+    progress.__enter__.return_value = progress
+    factory = MagicMock(return_value=progress)
+    monkeypatch.setattr(module, 'tqdm', factory)
+    resumed.train()
+    factory.assert_called_once()
+    assert factory.call_args.kwargs['total'] == 6
+    assert factory.call_args.kwargs['initial'] == 2
+    assert progress.update.call_count == 4
+    progress.__exit__.assert_called_once()
+
+
+# Seed
+
+def test_seed_repeats_sequences_and_separates_strict_determinism() -> None:
+    strict = torch.are_deterministic_algorithms_enabled()
+    warn = torch.is_deterministic_algorithms_warn_only_enabled()
+    cudnn = torch.backends.cudnn.deterministic
+    benchmark = torch.backends.cudnn.benchmark
+    try:
+        set_seed(7, deterministic=False)
+        expected = (random.random(), np.random.random(), torch.rand(3))
+        set_seed(7, deterministic=False)
+        assert random.random() == expected[0]
+        assert np.random.random() == expected[1]
+        torch.testing.assert_close(torch.rand(3), expected[2], rtol=0, atol=0)
+        assert not torch.are_deterministic_algorithms_enabled()
+        set_seed(7)
+        assert torch.are_deterministic_algorithms_enabled()
+    finally:
+        torch.use_deterministic_algorithms(strict, warn_only=warn)
+        torch.backends.cudnn.deterministic = cudnn
+        torch.backends.cudnn.benchmark = benchmark
+
+

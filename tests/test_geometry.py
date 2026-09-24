@@ -2,9 +2,6 @@ from math import cos, pi, sin
 from typing import List, Tuple
 
 import matplotlib
-
-matplotlib.use('Agg')
-import matplotlib.pyplot as plt
 import pytest
 
 import torch
@@ -17,20 +14,38 @@ from src.utils.geometry import (
     bev_indices_to_metric,
     bev_reference_points,
     bev_warp_grid,
+    box_corners,
     camera_from_reference_ego,
     invert_transform,
     metric_to_bev_indices,
     pose_to_matrix,
+    project_box_edges,
     project_ego_points,
     quaternion_to_matrix,
     relative_transform,
     transform_points,
     warp_previous_bev
 )
-from src.utils.viz.geometry import (
-    plot_bev_alignment,
-    plot_camera_reference_points
-)
+
+
+# Batching
+
+def test_box_dimensions_and_clipped_projection() -> None:
+    boxes = torch.tensor([[0., 0., 1., 2., 4., 4.], [0., 0., -5., 2., 4., 2.]])
+    boxes = torch.cat([boxes, torch.zeros(2, 1)], dim=1)
+    corners = box_corners(boxes)
+    torch.testing.assert_close(corners[0, 0], torch.tensor([2., 1., -1.]))
+    intrinsics = torch.tensor([[[10., 0., 20.], [0., 10., 20.], [0., 0., 1.]]])
+    segments, visible = project_box_edges(corners, torch.eye(4)[None], intrinsics, (40, 40))
+    assert visible[0, 0].any()
+    assert not visible[0, 1].any()
+    assert torch.isfinite(segments).all()
+    assert (segments[visible] >= 0).all() and (segments[visible] <= 39.0001).all()
+
+
+# Geometry
+
+matplotlib.use('Agg')
 
 
 def _pose(
@@ -334,16 +349,3 @@ def test_invalid_geometry_fails() -> None:
             torch.tensor([[float('inf'), 0.0, 0.0]]),
             torch.eye(4)
         )
-
-
-def test_geometry_visualizations_return_figures_without_writing_files() -> None:
-    images = torch.zeros(6, 3, 8, 12, dtype=torch.uint8)
-    pixels = torch.tensor([[[[3.0, 4.0], [100.0, 100.0]]]]).expand(6, 1, 2, 2)
-    mask = torch.tensor([[[True, False]]]).expand(6, 1, 2)
-    figure = plot_camera_reference_points(images, pixels, mask)
-    assert len(figure.axes) == 6
-    assert all(len(axis.collections[0].get_offsets()) == 1 for axis in figure.axes)
-    plt.close(figure)
-    figure = plot_bev_alignment(torch.zeros(2, 3, 4), torch.zeros(2, 3, 4))
-    assert len(figure.axes) == 2
-    plt.close(figure)

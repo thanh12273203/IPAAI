@@ -1,0 +1,141 @@
+from pathlib import Path
+from typing import Callable
+
+import matplotlib
+import matplotlib.pyplot as plt
+import pytest
+
+import torch
+
+from src.configs import DataConfig, ModelConfig
+from src.models import ImageEncoder
+from src.utils.data import bevformer_collate_fn
+from src.utils.viz.geometry import plot_bev_alignment, plot_camera_reference_points
+
+
+# Batching
+
+def test_box_diagnostic_figures() -> None:
+    import matplotlib
+    matplotlib.use('Agg')
+    import matplotlib.pyplot as plt
+
+    from src.utils.viz import plot_bev_boxes, plot_camera_boxes
+
+    boxes = torch.tensor([[0., 0., 10., 2., 4., 2., 0.]])
+    intrinsics = torch.tensor([[[10., 0., 20.], [0., 10., 20.], [0., 0., 1.]]])
+    bev = plot_bev_boxes(boxes, show=False)
+    camera = plot_camera_boxes(torch.zeros(1, 3, 40, 40), boxes, torch.eye(4)[None], intrinsics, show=False)
+    try:
+        assert len(bev.axes[0].lines) == 12
+        assert len(camera.axes[0].lines) == 12
+        bev.canvas.draw()
+        camera.canvas.draw()
+    finally:
+        plt.close(bev)
+        plt.close(camera)
+
+
+def test_pipeline_visualizations_preserve_inputs_and_mark_padding(
+    sample_factory: Callable,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import matplotlib
+    matplotlib.use('Agg')
+    import matplotlib.pyplot as plt
+    from PIL import Image
+
+    from src.utils.data import ImagePreprocessor
+    from src.utils.viz.example import plot_model_batch, plot_preprocessed_sample, plot_raw_sample
+
+    config = DataConfig(image_size=(2, 3))
+    raw = sample_factory(3, 1)
+    raw['images'] = torch.full((4, 6, 3, 4, 6), 128, dtype=torch.uint8)
+    raw['history_valid_mask'] = torch.zeros(3, dtype=torch.bool)
+    raw['timestamps'] = torch.zeros(4, dtype=torch.int64)
+    processed = dict(raw)
+    processed['images'], processed['camera_intrinsics'] = ImagePreprocessor(config.image_size)(raw['images'], raw['camera_intrinsics'])
+    batch = bevformer_collate_fn([processed], config)
+    before = batch['images'].clone()
+    figures = []
+    try:
+        figures.append(plot_raw_sample(raw, show=False))
+        figures.append(plot_preprocessed_sample(processed, config, show=False))
+        stages = plot_model_batch(batch, config, show=False)
+        figures.extend(stages.values())
+        assert figures[0].axes[0].images[0].get_array().shape == (4, 6, 3)
+        displayed = torch.as_tensor(figures[1].axes[0].images[0].get_array().copy())
+        torch.testing.assert_close(displayed, torch.full((2, 3, 3), 128 / 255))
+        assert 'padding' in stages['temporal_inputs'].axes[0].get_title()
+        assert 'current' in stages['temporal_inputs'].axes[-1].get_title()
+        for figure in (figures[0], figures[1], stages['camera_targets']):
+            figure.canvas.draw()
+            renderer = figure.canvas.get_renderer()
+            for upper, lower in zip(figure.axes[:3], figure.axes[3:6]):
+                assert lower.title.get_window_extent(renderer).y1 + 10 < upper.get_window_extent(renderer).y0
+
+        torch.testing.assert_close(batch['images'], before)
+    finally:
+        for figure in figures:
+            plt.close(figure)
+
+    shown = []
+    monkeypatch.setattr(plt, 'show', lambda: shown.append(tuple(plt.get_fignums())))
+    saved = tmp_path / 'raw.png'
+    assert plot_raw_sample(raw, savefig=saved) is None
+    with Image.open(saved) as image:
+        assert image.format == 'PNG'
+        assert image.info['dpi'] == pytest.approx((300, 300), abs=0.01)
+
+    assert len(shown) == 1 and len(shown[0]) == 1
+    assert not plt.get_fignums()
+    assert plot_model_batch(batch, config, savefig=tmp_path / 'batch.png') is None
+    assert len(shown) == 2 and len(shown[-1]) == 3
+    assert not plt.get_fignums()
+    for name in ('temporal_inputs', 'camera_targets', 'bev_targets'):
+        with Image.open(tmp_path / f'batch_{name}.png') as image:
+            assert image.info['dpi'] == pytest.approx((300, 300), abs=0.01)
+
+
+# Geometry
+
+def test_geometry_visualizations_return_figures_without_writing_files() -> None:
+    images = torch.zeros(6, 3, 8, 12, dtype=torch.uint8)
+    pixels = torch.tensor([[[[3.0, 4.0], [100.0, 100.0]]]]).expand(6, 1, 2, 2)
+    mask = torch.tensor([[[True, False]]]).expand(6, 1, 2)
+    figure = plot_camera_reference_points(images, pixels, mask, show=False)
+    assert len(figure.axes) == 6
+    assert all(len(axis.collections[0].get_offsets()) == 1 for axis in figure.axes)
+    plt.close(figure)
+    figure = plot_bev_alignment(torch.zeros(2, 3, 4), torch.zeros(2, 3, 4), show=False)
+    assert len(figure.axes) == 2
+    plt.close(figure)
+
+
+# Image encoder
+
+def test_feature_preview_preserves_features() -> None:
+    import matplotlib
+    matplotlib.use('Agg')
+    import matplotlib.pyplot as plt
+
+    from src.configs import DataConfig
+    from src.utils.viz import plot_image_features
+
+    model = ImageEncoder(ModelConfig(model_dim=16)).eval()
+    images = torch.randn(1, 6, 3, 64, 96)
+    with torch.no_grad():
+        features = model(images)
+
+    before = [level.clone() for level in features]
+    figure = plot_image_features(images, features, DataConfig(image_size=(64, 96)), 'scratch', show=False)
+    try:
+        assert len(figure.axes) == 27
+        assert 'scratch' in figure._suptitle.get_text()
+        for actual, expected in zip(features, before):
+            torch.testing.assert_close(actual, expected)
+
+        figure.canvas.draw()
+    finally:
+        plt.close(figure)

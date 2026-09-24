@@ -1,6 +1,8 @@
+import json
 import math
 from dataclasses import dataclass
-from typing import Tuple
+from pathlib import Path
+from typing import Tuple, Union
 
 from .serialization import JsonConfig
 
@@ -12,21 +14,25 @@ class LossConfig(JsonConfig):
 
     Parameters
     ----------
+    objective_version : str
+        `metric_centers_v2` converts normalized center differences to meters
+        in both assignment and regression. Old unversioned runs are incompatible.
     classification_weight : float
         Focal loss multiplier; reference default 2.0.
     box_weight : float
-        Encoded-box L1 loss multiplier; reference default 0.25.
+        L1 loss multiplier after center conversion and code weighting.
     matching_classification_weight : float
         Focal assignment-cost multiplier, independent of training loss weights.
     matching_box_weight : float
-        Encoded L1 assignment-cost multiplier.
+        L1 assignment-cost multiplier after center conversion and code weighting.
     focal_alpha : float
         Foreground focal balance; reference default 0.25.
     focal_gamma : float
         Focal focusing power; reference default 2.0.
     box_code_weights : Tuple[float, ...]
-        Eight L1 regression weights in normalized xyz/logwlh/sincos order.
-        Assignment uses unweighted encoded L1, as in the reference matcher.
+        Eight regression weights in metric xyz/logwlh/sincos order.
+    matching_box_code_weights : Tuple[float, ...]
+        Eight assignment weights in the same units, independent of regression.
     auxiliary_losses : bool
         Independently match and supervise each intermediate decoder layer.
     auxiliary_weight : float
@@ -34,11 +40,13 @@ class LossConfig(JsonConfig):
 
     Notes
     -----
-    Defaults follow the official BEVFormer focal/L1 configuration. The local
-    target v1 uses normalized xyz and omits velocity, unlike the official box
-    representation. Evaluation mAP/NDS and TP errors are not training losses.
+    Model outputs and target v1 retain normalized xyz and omit velocity.
+    The criterion requires their actual normalization bounds to recover metric
+    center differences. Nominal focal/L1 defaults are starting points, not
+    calibrated training guarantees. Evaluation metrics are not training losses.
     """
 
+    objective_version: str = 'metric_centers_v2'
     classification_weight: float = 2.0
     box_weight: float = 0.25
     matching_classification_weight: float = 2.0
@@ -46,11 +54,16 @@ class LossConfig(JsonConfig):
     focal_alpha: float = 0.25
     focal_gamma: float = 2.0
     box_code_weights: Tuple[float, ...] = (1., 1., 1., 1., 1., 1., 1., 1.)
+    matching_box_code_weights: Tuple[float, ...] = (1., 1., 1., 1., 1., 1., 1., 1.)
     auxiliary_losses: bool = True
     auxiliary_weight: float = 1.0
 
     def __post_init__(self) -> None:
+        if self.objective_version != 'metric_centers_v2':
+            raise ValueError("Unsupported loss objective version; use a fresh run for metric center supervision.")
+
         object.__setattr__(self, 'box_code_weights', tuple(self.box_code_weights))
+        object.__setattr__(self, 'matching_box_code_weights', tuple(self.matching_box_code_weights))
         for name in ('classification_weight', 'box_weight', 'matching_classification_weight', 'matching_box_weight', 'focal_gamma', 'auxiliary_weight'):
             value = getattr(self, name)
             if not math.isfinite(value) or value < 0:
@@ -64,5 +77,28 @@ class LossConfig(JsonConfig):
             raise ValueError("`focal_alpha` must be in `(0, 1)`.")
         if type(self.auxiliary_losses) is not bool:
             raise ValueError("`auxiliary_losses` must be Boolean.")
-        if len(self.box_code_weights) != 8 or not all(math.isfinite(value) and value >= 0 for value in self.box_code_weights) or not any(self.box_code_weights):
-            raise ValueError("Box code weights must contain eight finite nonnegative values, with at least one positive.")
+        for name in ('box_code_weights', 'matching_box_code_weights'):
+            weights = getattr(self, name)
+            if len(weights) != 8 or not all(math.isfinite(value) and value >= 0 for value in weights) or not any(weights):
+                raise ValueError(f"`{name}` must contain eight finite nonnegative values, with at least one positive.")
+
+    @classmethod
+    def load(cls, path: Union[str, Path]) -> 'LossConfig':
+        """
+        Load a versioned objective without reinterpreting legacy loss settings.
+
+        Parameters
+        ----------
+        path : str or Path
+            Saved loss configuration containing `objective_version`.
+
+        Returns
+        -------
+        LossConfig
+            Validated metric-center objective configuration.
+        """
+        values = json.loads(Path(path).read_text(encoding='utf-8'))
+        if 'objective_version' not in values:
+            raise ValueError("Unversioned loss settings used normalized centers; start a fresh run instead of resuming with a different objective.")
+
+        return cls(**values)

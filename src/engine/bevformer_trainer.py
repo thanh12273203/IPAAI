@@ -4,9 +4,11 @@ from dataclasses import asdict
 from datetime import datetime
 from functools import partial
 from pathlib import Path
-from typing import Any, Dict, Optional, Tuple, Union
+from textwrap import wrap
+from typing import Any, Dict, Iterator, Optional, Tuple, Union
 
 import numpy as np
+from tqdm.auto import tqdm
 
 import torch
 import torch.distributed as dist
@@ -173,7 +175,7 @@ class BEVFormerTrainer(Trainer):
         if config != {'name': 'detection_loss', 'kwargs': {}}:
             raise ValueError("Use `loss_config` for detection losses; the generic criterion must be `detection_loss`.")
 
-        return DetectionLoss(self.loss_config)
+        return DetectionLoss(self.loss_config, center_range=self.data_config.center_range)
 
     def _build_dataloader(self, dataset: Dataset, sampler: Optional[Sampler], shuffle: bool) -> DataLoader:
         return DataLoader(
@@ -195,6 +197,19 @@ class BEVFormerTrainer(Trainer):
             dtype=torch.float16 if precision == 'fp16' else torch.bfloat16,
             enabled=precision != 'fp32'
         )
+
+    def _train_iterator(self) -> Iterator[Dict[str, Any]]:
+        # Recreate this epoch's order; replayed reads must not consume model RNG.
+        rng = _rng_state()
+        try:
+            self.train_loader.generator.manual_seed(self.train_config.seed + self._epoch)
+            iterator = iter(self.train_loader)
+            for _ in range(self._batch_offset):
+                next(iterator)
+
+            return iterator
+        finally:
+            _restore_rng(rng)
 
     def _write_json(self, name: str, data: Dict[str, Any]) -> None:
         (self.run_dir / name).write_text(json.dumps(data, indent=2, allow_nan=False) + '\n', encoding='utf-8')
@@ -269,9 +284,10 @@ class BEVFormerTrainer(Trainer):
                     figure = plot_detection_comparison(
                         batch['targets'][0]['boxes'],
                         decoded[0]['boxes'],
-                        bev_range=self.model_module.config.bev_range
+                        bev_range=self.model_module.config.bev_range,
+                        savefig=Path(self.outputs_dir) / self.run_name / f'{stage}_bev.png',
+                        show=False
                     )
-                    figure.savefig(self.run_dir / f'{stage}_bev.png', dpi=130)
                     plt.close(figure)
 
                 size = len(batch['targets'])
@@ -312,6 +328,22 @@ class BEVFormerTrainer(Trainer):
 
         return self._evaluate_loader(self.test_loader, stage='test')
 
+    def _print_metrics(self, metrics: Dict[str, Any]) -> None:
+        hidden = {
+            'sample_tokens', 'updated', 'gradient_norm', 'scale',
+            'peak_allocated_mib', 'peak_reserved_mib'
+        }
+        fields = []
+        for name, value in metrics.items():
+            if name in hidden:
+                continue
+
+            formatted = f"{value:.4g}" if isinstance(value, float) else str(value)
+            fields.append(f"{name}={formatted}")
+
+        for line in wrap(" | ".join(fields), width=100, break_long_words=False, break_on_hyphens=False):
+            tqdm.write(line)
+
     def _validate(self) -> bool:
         result = self._run_validation_loop()
         logs = {
@@ -334,10 +366,8 @@ class BEVFormerTrainer(Trainer):
         logs['learning_rate'] = self.optimizer.param_groups[0]['lr']
         self.history['validation'].append(logs)
         self.log_csv(logs)
-        self._write_json('validation.json', {'logs': logs, 'metrics': result['metrics']})
-        torch.save(result['predictions'], self.run_dir / 'validation_predictions.pt')
         self._last_validation_step = self.optimizer_step
-        print(json.dumps(logs, allow_nan=False), flush=True)
+        self._print_metrics(logs)
         return self._run_validation_callbacks(self._epoch, logs)
 
     def _limit_reached(self) -> bool:
@@ -348,6 +378,9 @@ class BEVFormerTrainer(Trainer):
         """
         Train current frames with accumulation and optimizer-step scheduling.
 
+        On the main thread, the first SIGINT finishes the accumulation window
+        and saves when `save_ckpt=True`. A second SIGINT forces exit.
+
         Returns
         -------
         Tuple[Dict[str, Any], nn.Module]
@@ -355,6 +388,10 @@ class BEVFormerTrainer(Trainer):
             gradient norms, learning rates, AMP scales and step counters are
             also saved in `updates.jsonl`. Resume from a completed window only.
         """
+        with self._interrupt_guard():
+            return self._train_impl()
+
+    def _train_impl(self) -> Tuple[Dict[str, Any], nn.Module]:
         if self._limit_reached():
             return self.history, self.model
         if self.device.type == 'cuda':
@@ -365,22 +402,26 @@ class BEVFormerTrainer(Trainer):
 
         self.optimizer.zero_grad(set_to_none=True)
         stop = False
-        with (self.run_dir / 'updates.jsonl').open('a', encoding='utf-8') as stream:
+        with (
+            (self.run_dir / 'updates.jsonl').open('a', encoding='utf-8') as stream,
+            tqdm(
+                total=self.num_epochs * len(self.train_loader),
+                initial=self._epoch * len(self.train_loader) + self._batch_offset,
+                desc="Training",
+                unit='batch',
+                disable=not self.progress_bar,
+                dynamic_ncols=True
+            ) as progress
+        ):
             while self._epoch < self.num_epochs and not stop:
+                progress.set_description(f"Training | epoch {self._epoch + 1}/{self.num_epochs}")
                 self.model.train()
                 if self._batch_offset == 0:
                     self._epoch_totals = {'count': 0, 'losses': {}}
                     for callback in self.callbacks:
                         callback.on_epoch_begin(self._epoch, trainer=self)
 
-                # Recreate this epoch's order; replayed reads must not consume model RNG.
-                rng = _rng_state()
-                self.train_loader.generator.manual_seed(self.train_config.seed + self._epoch)
-                iterator = iter(self.train_loader)
-                for _ in range(self._batch_offset):
-                    next(iterator)
-
-                _restore_rng(rng)
+                iterator = self._train_iterator()
                 window_losses = {}
                 window_tokens = []
                 for raw_batch in iterator:
@@ -393,6 +434,7 @@ class BEVFormerTrainer(Trainer):
                     self.scaler.scale(normalized).backward()
                     self.micro_step += 1
                     self._batch_offset += 1
+                    progress.update(1)
                     self._window_count += 1
                     window_tokens.extend(batch['sample_tokens'])
                     size = len(batch['targets'])
@@ -427,15 +469,23 @@ class BEVFormerTrainer(Trainer):
                     window_losses = {}
                     window_tokens = []
                     if updated and self.optimizer_step % self.logging_steps == 0:
-                        print(json.dumps(record), flush=True)
+                        self._print_metrics(record)
+                        progress.set_postfix(
+                            step=self.optimizer_step,
+                            loss=f"{record['loss']:.4g}",
+                            refresh=False
+                        )
 
                     stopping = self._limit_reached()
+                    requested_stop = self._stop_at_boundary()
                     validation_due = (epoch_end and self.train_config.validate_at_epoch_end) or stopping or (
                         updated and self.eval_strategy == 'steps' and self.optimizer_step % self.eval_steps == 0
                     )
                     if validation_due and self._last_validation_step != self.optimizer_step:
                         stop = self._validate()
 
+                    requested_stop = self._stop_at_boundary() or requested_stop
+                    stop = stop or requested_stop
                     if epoch_end:
                         self._epoch += 1
                         self._batch_offset = 0
@@ -445,6 +495,10 @@ class BEVFormerTrainer(Trainer):
                     if validation_due or checkpoint_due or stop or (epoch_end and self.train_config.validate_at_epoch_end):
                         self.save_checkpoint()
 
+                    if self._stop_at_boundary() and not stop:
+                        self.save_checkpoint()
+                        stop = True
+
                     if stop or stopping or epoch_end:
                         stop = stop or stopping
                         break
@@ -452,7 +506,6 @@ class BEVFormerTrainer(Trainer):
         for callback in self.callbacks:
             callback.on_train_end(trainer=self)
 
-        self._write_json('history.json', self.history)
         return self.history, self.model
 
     def save_checkpoint(

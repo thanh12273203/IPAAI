@@ -1,3 +1,4 @@
+import math
 from typing import Dict, List, Optional, Tuple
 
 from scipy.optimize import linear_sum_assignment
@@ -7,6 +8,17 @@ import torch.nn.functional as F
 from torch import Tensor, nn
 
 from ..configs.loss_config import LossConfig
+
+
+def _center_scale(center_range: Optional[Tuple[float, ...]]) -> Tuple[float, ...]:
+    if center_range is None or len(center_range) != 6 or not all(math.isfinite(value) for value in center_range):
+        raise ValueError("Metric center supervision requires six finite `center_range` bounds from the data/model configuration.")
+
+    extents = tuple(center_range[index + 3] - center_range[index] for index in range(3))
+    if not all(math.isfinite(value) and value > 0 for value in extents):
+        raise ValueError("`center_range` must have finite positive extents.")
+
+    return (*extents, 1., 1., 1., 1., 1.)
 
 
 def _validate(logits: Tensor, boxes: Tensor, targets: List[Dict[str, Tensor]]) -> None:
@@ -53,12 +65,15 @@ def _validate(logits: Tensor, boxes: Tensor, targets: List[Dict[str, Tensor]]) -
 
 class HungarianMatcher(nn.Module):
     """
-    Assign object queries one-to-one using focal classification and encoded L1.
+    Assign queries with focal classification and L1 using metric center errors.
 
     Parameters
     ----------
     config : LossConfig, optional
         Independent assignment weights and focal parameters.
+    center_range : Tuple[float, ...]
+        Required xyz normalization bounds from the matching data/model config.
+        Centers remain normalized at the interface; differences use meters.
 
     Notes
     -----
@@ -67,9 +82,15 @@ class HungarianMatcher(nn.Module):
     assignments; excess targets receive at most one assignment per query.
     """
 
-    def __init__(self, config: Optional[LossConfig] = None) -> None:
+    def __init__(
+        self,
+        config: Optional[LossConfig] = None,
+        *,
+        center_range: Optional[Tuple[float, ...]] = None
+    ) -> None:
         super().__init__()
         self.config = config or LossConfig()
+        self.center_scale = _center_scale(center_range)
 
     @torch.no_grad()
     def forward(self, predictions: Dict[str, Tensor], targets: List[Dict[str, Tensor]]) -> List[Tuple[Tensor, Tensor]]:
@@ -88,7 +109,8 @@ class HungarianMatcher(nn.Module):
                 positive = self.config.focal_alpha * (1 - probabilities).pow(self.config.focal_gamma) * F.softplus(-scores)
                 negative = (1 - self.config.focal_alpha) * probabilities.pow(self.config.focal_gamma) * F.softplus(scores)
                 classification = positive[:, labels] - negative[:, labels]
-                regression = torch.cdist(predicted, target['encoded_boxes'].float(), p=1)
+                scale = predicted.new_tensor(self.center_scale) * predicted.new_tensor(self.config.matching_box_code_weights)
+                regression = torch.cdist(predicted * scale, target['encoded_boxes'].float() * scale, p=1)
                 cost = self.config.matching_classification_weight * classification + self.config.matching_box_weight * regression
                 if not torch.isfinite(cost).all():
                     raise ValueError("Hungarian cost must be finite.")

@@ -1,4 +1,4 @@
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Tuple
 
 import torch
 import torch.distributed as dist
@@ -11,12 +11,15 @@ from ..configs.loss_config import LossConfig
 
 class DetectionLoss(nn.Module):
     """
-    Supervise DETR queries with sigmoid focal loss and matched encoded-box L1.
+    Supervise DETR queries with focal loss and matched L1 in metric center units.
 
     Parameters
     ----------
     config : LossConfig, optional
         Loss, matching, focal, code-weight, and auxiliary-layer settings.
+    center_range : Tuple[float, ...]
+        Required xyz normalization bounds shared by model outputs and targets.
+        Center differences are converted to meters before applying code weights.
 
     Notes
     -----
@@ -29,10 +32,15 @@ class DetectionLoss(nn.Module):
     All loss arithmetic runs in FP32; this is not nuScenes metric evaluation.
     """
 
-    def __init__(self, config: Optional[LossConfig] = None) -> None:
+    def __init__(
+        self,
+        config: Optional[LossConfig] = None,
+        *,
+        center_range: Optional[Tuple[float, ...]] = None
+    ) -> None:
         super().__init__()
         self.config = config or LossConfig()
-        self.matcher = HungarianMatcher(self.config)
+        self.matcher = HungarianMatcher(self.config, center_range=center_range)
 
     def _layer_loss(self, predictions: Dict[str, Tensor], targets: List[Dict[str, Tensor]]) -> Dict[str, Tensor]:
         matches = self.matcher(predictions, targets)
@@ -46,7 +54,7 @@ class DetectionLoss(nn.Module):
             normalizer /= dist.get_world_size()
 
         normalizer = normalizer.clamp_min(1)
-        code_weights = boxes.new_tensor(self.config.box_code_weights)
+        code_weights = boxes.new_tensor(self.config.box_code_weights) * boxes.new_tensor(self.matcher.center_scale)
         for item, (rows, columns) in enumerate(matches):
             class_targets[item, rows, targets[item]['labels'][columns]] = 1
             regression = regression + ((boxes[item, rows] - targets[item]['encoded_boxes'][columns].float()).abs() * code_weights).sum()

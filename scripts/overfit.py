@@ -13,11 +13,22 @@ import torch
 from torch.utils.data import DataLoader
 
 from src.configs import BEVFormerTrainConfig, DataConfig, LossConfig, ModelConfig
-from src.engine import BEVFormerTrainer, run_overfit, select_overfit_samples, select_overfit_scene, temporal_detection_forward
-from src.engine.overfit import restore_overfit_checkpoint
+from src.engine import (
+    BEVFormerTrainer,
+    restore_overfit_checkpoint,
+    run_overfit,
+    select_overfit_samples,
+    select_overfit_scene,
+    temporal_detection_forward
+)
 from src.models import BEVFormer
 from src.utils import set_seed
-from src.utils.data import build_nuscenes_dataloader, build_nuscenes_manifest, move_batch_to_device, save_scene_split_manifest
+from src.utils.data import (
+    build_nuscenes_dataloader,
+    build_nuscenes_manifest,
+    move_batch_to_device,
+    save_scene_split_manifest
+)
 from src.utils.viz import plot_camera_boxes, plot_detection_comparison
 
 
@@ -25,12 +36,13 @@ def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Supervised memorization check on one to four keyframes or one complete nuScenes training scene.")
     parser.add_argument('--dataroot', type=Path, default=Path('data'))
     parser.add_argument('--output-dir', type=Path, default=Path('outputs/overfit'))
+    parser.add_argument('--log-dir', type=Path, default=Path('logs/overfit'))
     selection = parser.add_mutually_exclusive_group()
     selection.add_argument('--sample-indices', type=int, nargs='+', default=[3])
     selection.add_argument('--scene', action='store_true')
     parser.add_argument('--resume-check-step', type=int)
     parser.add_argument('--resume-dir', type=Path)
-    parser.add_argument('--steps', type=int, help='Total updates; defaults to 400 for new runs or the saved budget on resume.')
+    parser.add_argument('--steps', type=int, help='Total updates; defaults to 400 per selected frame for new runs or the saved budget on resume.')
     parser.add_argument('--learning-rate', type=float, default=0.0005)
     parser.add_argument('--device', default='cuda')
     parser.add_argument('--precision', choices=['fp32', 'fp16', 'bf16'], default='fp32')
@@ -60,17 +72,24 @@ def _save_previews(
             figure = plot_detection_comparison(
                 batch['targets'][0]['boxes'],
                 predictions['boxes'],
-                bev_range=(bounds[0], bounds[1], bounds[3], bounds[4])
+                bev_range=(bounds[0], bounds[1], bounds[3], bounds[4]),
+                title=f"{stage}: fixed sample {index}",
+                savefig=directory / f'{stage}_{index}_bev.png',
+                show=False
             )
-            figure.axes[0].set_title(f'{stage}: fixed sample {index}')
-            figure.savefig(directory / f'{stage}_{index}_bev.png', dpi=130)
             plt.close(figure)
             images = batch['images'][0, -1].cpu()
             images = (images * images.new_tensor(config.std)[None, :, None, None] + images.new_tensor(config.mean)[None, :, None, None]).clamp(0, 1)
             for name, boxes in [('predictions', predictions['boxes']), ('targets', batch['targets'][0]['boxes'])]:
-                figure = plot_camera_boxes(images, boxes.cpu(), batch['camera_from_ego'][0, -1].cpu(), batch['camera_intrinsics'][0, -1].cpu())
-                figure.suptitle(f'{stage}: {name}, fixed sample {index}')
-                figure.savefig(directory / f'{stage}_{index}_{name}_cameras.png', dpi=110)
+                figure = plot_camera_boxes(
+                    images=images,
+                    boxes=boxes.cpu(),
+                    camera_from_ego=batch['camera_from_ego'][0, -1].cpu(),
+                    intrinsics=batch['camera_intrinsics'][0, -1].cpu(),
+                    title=f"{stage}: {name}, fixed sample {index}",
+                    savefig=directory / f'{stage}_{index}_{name}_cameras.png',
+                    show=False
+                )
                 plt.close(figure)
 
 
@@ -85,7 +104,8 @@ def main(
     seed: int,
     scene: bool = False,
     resume_check_step: Optional[int] = None,
-    resume_dir: Optional[Path] = None
+    resume_dir: Optional[Path] = None,
+    log_dir: Path = Path('logs/overfit')
 ) -> None:
     if resume_dir is not None:
         saved = json.loads((resume_dir / 'run.json').read_text())
@@ -95,10 +115,8 @@ def main(
         learning_rate, precision, seed = (saved[name] for name in ('learning_rate', 'precision', 'seed'))
         resume_check_step = None
 
-    steps = 400 if steps is None else steps
-    if steps < 1:
+    if steps is not None and steps < 1:
         raise ValueError("The update budget must be positive.")
-
     if not scene and (not 1 <= len(sample_indices) <= 4 or len(set(sample_indices)) != len(sample_indices)):
         raise ValueError("Choose one to four distinct fixed sample indices.")
     if device.startswith('cuda') and not torch.cuda.is_available():
@@ -106,12 +124,19 @@ def main(
 
     set_seed(seed, deterministic=False)
     torch.set_num_threads(2)
-    directory = resume_dir or output_dir / datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S_%fZ')
+    directory = resume_dir or log_dir / datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S_%fZ')
     directory.mkdir(parents=True, exist_ok=resume_dir is not None)
+    results_dir = Path(saved['output_dir']) if resume_dir is not None else output_dir / directory.name
+    results_dir.mkdir(parents=True, exist_ok=resume_dir is not None)
     if resume_dir is None:
         manifest = build_nuscenes_manifest(dataroot, subset_size=2, validation_fraction=0.5, seed=seed)
         manifest_path = save_scene_split_manifest(manifest, directory / 'scene_manifest.json', overwrite=False)
-        data_config = DataConfig(dataroot=str(dataroot.resolve()), manifest_path=str(manifest_path.resolve()), image_size=(224, 400), seed=seed)
+        data_config = DataConfig(
+            dataroot=str(dataroot.resolve()),
+            manifest_path=str(manifest_path.resolve()),
+            image_size=(224, 400),
+            seed=seed
+        )
     else:
         data_config = DataConfig.load(directory / 'data_config.json')
 
@@ -134,6 +159,8 @@ def main(
     loss_config = LossConfig() if resume_dir is None else LossConfig.load(directory / 'loss_config.json')
     loader = build_nuscenes_dataloader(data_config)
     fixed_samples = select_overfit_scene(loader.dataset) if scene else select_overfit_samples(loader.dataset, sample_indices)
+    steps = 400 * len(fixed_samples) if steps is None else steps
+    shuffle_train = scene if resume_dir is None else saved['shuffle_train']
     if resume_dir is None:
         data_config.save(directory / 'data_config.json')
         model_config.save(directory / 'model_config.json')
@@ -146,6 +173,9 @@ def main(
         'sample_tokens': fixed_samples.sample_tokens,
         'resume_check_step': resume_check_step,
         'steps': steps,
+        'updates_per_frame': steps / len(fixed_samples),
+        'shuffle_train': shuffle_train,
+        'objective_version': loss_config.objective_version,
         'learning_rate': learning_rate,
         'seed': seed,
         'precision': precision,
@@ -153,15 +183,17 @@ def main(
         'torch_version': torch.__version__,
         'diagnostic_only': True
     }
+    metadata['output_dir'] = str(results_dir.resolve())
     if resume_dir is None:
         (directory / 'run.json').write_text(json.dumps(metadata, indent=2) + '\n', encoding='utf-8')
 
-    print(f"Run directory: {directory}", flush=True)
+    print(f"Logs and checkpoints: {directory}", flush=True)
+    print(f"Visualizations and results: {results_dir}", flush=True)
     train_config = BEVFormerTrainConfig(
         optimizer={'name': 'adamw', 'kwargs': {'lr': learning_rate, 'weight_decay': 0.}},
         precision=precision,
         validation_precision='fp32',
-        shuffle_train=False,
+        shuffle_train=shuffle_train,
         check_component_gradients=True,
         validate_at_epoch_end=False,
         eval_strategy='steps',
@@ -188,21 +220,24 @@ def main(
     trainer = make_trainer()
     batches = trainer.val_loader
     preview_indices = sorted({0, len(fixed_samples) // 2, len(fixed_samples) - 1}) if scene else list(range(len(fixed_samples)))
-    (directory / 'previews.json').write_text(json.dumps({str(index): fixed_samples.sample_tokens[index] for index in preview_indices}, indent=2) + '\n', encoding='utf-8')
+    (results_dir / 'previews.json').write_text(
+        json.dumps({str(index): fixed_samples.sample_tokens[index] for index in preview_indices}, indent=2) + '\n',
+        encoding='utf-8'
+    )
     if resume_dir is None:
-        _save_previews(trainer.model_module, batches, data_config, directory, 'before', preview_indices)
+        _save_previews(trainer.model_module, batches, data_config, results_dir, 'before', preview_indices)
     else:
         checkpoints = list((directory / 'BEVFormer' / 'checkpoints').glob('*.pt'))
         if len(checkpoints) != 1:
             raise ValueError("Expected exactly one resumable checkpoint in the run directory.")
 
-        restore_overfit_checkpoint(trainer, str(checkpoints[0]), directory)
+        restore_overfit_checkpoint(trainer, str(checkpoints[0]), results_dir)
 
-    report = run_overfit(trainer, batches, directory, resume_check_step, make_trainer)
+    report = run_overfit(trainer, batches, results_dir, resume_check_step, make_trainer)
     if resume_check_step is not None:
         trainer.load_checkpoint(report['checkpoint_path'])
 
-    _save_previews(trainer.model_module, batches, data_config, directory, 'after', preview_indices)
+    _save_previews(trainer.model_module, batches, data_config, results_dir, 'after', preview_indices)
     print(json.dumps(report, indent=2), flush=True)
     if not report['passed']:
         raise SystemExit("Overfit acceptance checks failed; inspect report.json and the recorded trainer artifact directory.")
@@ -221,5 +256,6 @@ if __name__ == '__main__':
         seed=args.seed,
         scene=args.scene,
         resume_check_step=args.resume_check_step,
-        resume_dir=args.resume_dir
+        resume_dir=args.resume_dir,
+        log_dir=args.log_dir
     )

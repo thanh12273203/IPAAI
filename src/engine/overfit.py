@@ -6,11 +6,12 @@ import torch
 from torch import Tensor
 from torch.utils.data import DataLoader, Dataset
 
-from .bevformer_trainer import BEVFormerTrainer, _rng_state
+from .bevformer_trainer import BEVFormerTrainer, _restore_rng, _rng_state
 from .temporal import temporal_detection_forward
 from ..loss import DetectionLoss
 from ..models import BEVFormer
-from ..utils.data import NuScenesDataset, decode_boxes, move_batch_to_device
+from ..utils.data import DETECTION_CLASSES, NuScenesDataset, decode_boxes, move_batch_to_device
+from ..utils.metrics import NuScenesDetectionMetrics
 
 
 class _FixedSamples(Dataset):
@@ -39,7 +40,7 @@ def select_overfit_samples(dataset: Dataset, indices: Sequence[int]) -> Dataset:
     dataset : Dataset
         Temporal dataset returning preprocessed sample dictionaries.
     indices : Sequence[int]
-        Unique in-range indices; order becomes the cyclic training order.
+        Unique in-range indices; the trainer controls whether to shuffle them.
 
     Returns
     -------
@@ -99,7 +100,7 @@ def measure_overfit(
     criterion: DetectionLoss,
     batches: Union[List[Dict[str, Any]], DataLoader],
     per_sample: Optional[List[Dict[str, Any]]] = None
-) -> Dict[str, float]:
+) -> Dict[str, Any]:
     """
     Measure focal/L1 losses and Hungarian-matched boxes on fixed batches in FP32.
 
@@ -116,9 +117,12 @@ def measure_overfit(
 
     Returns
     -------
-    Dict[str, float]
+    Dict[str, Any]
         Mean component losses, mean matched xy error, fraction of matched boxes
-        within 2 m, and matched class accuracy. These are not official metrics.
+        within 2 m, and matched class accuracy. Also includes decoded prediction
+        counts, prepared-box detection metrics, and AP averaged over classes
+        present after range filtering. These are training-set diagnostics, not
+        official dataset scores. Matched statistics do not penalize extra boxes.
     """
     if not batches:
         raise ValueError("Overfit diagnostics require at least one batch.")
@@ -129,6 +133,8 @@ def measure_overfit(
         with torch.autocast(device_type=next(model.parameters()).device.type, enabled=False):
             totals = {}
             distance, correct, localized, count = 0., 0., 0., 0
+            detection_metric = NuScenesDetectionMetrics()
+            prediction_count, target_count = 0, 0
             for raw_batch in batches:
                 batch = move_batch_to_device(raw_batch, next(model.parameters()).device)
                 if len(batch['targets']) != 1:
@@ -136,6 +142,10 @@ def measure_overfit(
 
                 outputs = temporal_detection_forward(model, batch)
                 losses = criterion(outputs, batch['targets'])
+                decoded = model.detection_head.decode(outputs)
+                detection_metric.update(batch['sample_tokens'], decoded, batch['targets'])
+                prediction_count += sum(len(frame['boxes']) for frame in decoded)
+                target_count += sum(len(frame['labels']) for frame in batch['targets'])
                 for name, loss in losses.items():
                     totals[name] = totals.get(name, 0.) + loss.item() / len(batches)
 
@@ -151,6 +161,7 @@ def measure_overfit(
                         per_sample.append({
                             'sample_token': batch['sample_tokens'][item],
                             'target_count': len(batch['targets'][item]['labels']),
+                            'prediction_count': len(decoded[item]['boxes']),
                             'matched_count': len(queries),
                             'center_errors_m': errors.tolist(),
                             'target_ranges_m': batch['targets'][item]['boxes'][targets, :2].norm(dim=-1).tolist(),
@@ -162,20 +173,31 @@ def measure_overfit(
                             'matched_class_accuracy': (outputs['class_logits'][item, queries].argmax(-1) == batch['targets'][item]['labels'][targets]).float().mean().item() if len(queries) else None
                         })
 
+            detection_metrics = detection_metric.compute()
+            present_classes = {
+                box.detection_name
+                for boxes in detection_metric.targets.boxes.values()
+                for box in boxes
+            }
+            present_ap = [detection_metrics['per_class'][name]['AP'] for name in DETECTION_CLASSES if name in present_classes]
             return {
                 **totals,
                 'matched_count': count,
                 'matched_xy_error_m': distance / max(count, 1),
                 'matched_recall_2m': localized / max(count, 1),
-                'matched_class_accuracy': correct / max(count, 1)
+                'matched_class_accuracy': correct / max(count, 1),
+                'prediction_count': prediction_count,
+                'target_count': target_count,
+                'detection_metrics': detection_metrics,
+                'present_class_mAP': sum(present_ap) / len(present_ap) if present_ap else None
             }
     finally:
         model.train(training)
 
 
 def overfit_report(
-    initial: Dict[str, float],
-    final: Dict[str, float],
+    initial: Dict[str, Any],
+    final: Dict[str, Any],
     steps: int,
     updates: int,
     precision: str,
@@ -186,9 +208,9 @@ def overfit_report(
 
     Parameters
     ----------
-    initial : Dict[str, float]
+    initial : Dict[str, Any]
         Initial FP32 diagnostic measurements.
-    final : Dict[str, float]
+    final : Dict[str, Any]
         Final FP32 diagnostic measurements.
     steps : int
         Requested successful optimizer updates.
@@ -217,6 +239,7 @@ def overfit_report(
         'initial': initial,
         'final': final, 'checks': checks,
         'passed': all(checks.values()),
+        'acceptance_scope': 'loss_and_matched_boxes_only',
         'steps': updates,
         'precision': precision,
         'skipped_updates': skipped_updates
@@ -237,7 +260,8 @@ def run_overfit(
     Parameters
     ----------
     trainer : BEVFormerTrainer
-        Configured for a fixed subset, cyclic order, and an explicit step limit.
+        Configured for a fixed subset and an explicit step limit. Training may
+        shuffle target samples; evaluation batches retain a fixed order.
     batches : List[Dict[str, Any]] or DataLoader
         Matching single-target-frame batches, transferred on demand.
     output_dir : Path
@@ -309,7 +333,14 @@ def run_overfit(
     final_frames = []
     final = measure_overfit(trainer.model_module, trainer.criterion, batches, final_frames)
     (output_dir / 'per_sample_report.json').write_text(json.dumps(final_frames, indent=2, allow_nan=False) + '\n', encoding='utf-8')
-    report = overfit_report(initial, final, steps, trainer.optimizer_step, trainer.train_config.precision, trainer.skipped_updates)
+    report = overfit_report(
+        initial=initial,
+        final=final,
+        steps=steps,
+        updates=trainer.optimizer_step,
+        precision=trainer.train_config.precision,
+        skipped_updates=trainer.skipped_updates
+    )
     report.update({
         'micro_steps': trainer.micro_step,
         'checkpoint_path': trainer.checkpoint_path,
@@ -317,8 +348,14 @@ def run_overfit(
         'resumed_from_step': resume_at if resume_at is not None else starting_step or None
     })
     if trainer.device.type == 'cuda':
-        report['peak_allocated_mib'] = max(previous_peak.get('peak_allocated_mib', 0.), torch.cuda.max_memory_allocated(trainer.device) / 2 ** 20)
-        report['peak_reserved_mib'] = max(previous_peak.get('peak_reserved_mib', 0.), torch.cuda.max_memory_reserved(trainer.device) / 2 ** 20)
+        report['peak_allocated_mib'] = max(
+            previous_peak.get('peak_allocated_mib', 0.),
+            torch.cuda.max_memory_allocated(trainer.device) / 2 ** 20
+        )
+        report['peak_reserved_mib'] = max(
+            previous_peak.get('peak_reserved_mib', 0.),
+            torch.cuda.max_memory_reserved(trainer.device) / 2 ** 20
+        )
 
     (output_dir / 'report.json').write_text(json.dumps(report, indent=2, allow_nan=False) + '\n', encoding='utf-8')
     return report
@@ -373,12 +410,20 @@ def restore_overfit_checkpoint(trainer: BEVFormerTrainer, path: str, output_dir:
     ):
         _assert_resume_equal(expected[saved], getattr(trainer, current))
 
+    rng = _rng_state()
+    generator_state = trainer.train_loader.generator.get_state()
+    try:
+        next_tokens = next(trainer._train_iterator())['sample_tokens']
+    finally:
+        trainer.train_loader.generator.set_state(generator_state)
+        _restore_rng(rng)
+
     verification = {
         'restored_step': trainer.optimizer_step,
         'restored_micro_step': trainer.micro_step,
         'epoch': trainer._epoch,
         'batch_offset': trainer._batch_offset,
-        'next_sample_token': trainer.train_loader.dataset.sample_tokens[trainer._batch_offset],
+        'next_sample_token': next_tokens[0],
         'model_optimizer_scaler_and_cursor_equal': True,
         'rng_equal': True
     }

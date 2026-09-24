@@ -61,5 +61,3 @@ def temporal_detection_forward(model: BEVFormer, batch: Dict[str, Any]) -> Dict[
         history_valid_mask=batch['previous_valid_mask'][:, -1]
     )
     return predictions
-
-

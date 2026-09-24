@@ -1,7 +1,10 @@
 import csv
 import os
+import signal
+import threading
+from contextlib import contextmanager
 from datetime import datetime
-from typing import Any, Callable, Dict, List, Optional, Tuple, Union
+from typing import Any, Callable, Dict, Generator, List, Optional, Tuple, Union
 
 import numpy as np
 from tqdm.auto import tqdm
@@ -15,7 +18,9 @@ from torch.distributed import (
     get_rank,
     get_world_size,
     all_gather,
-    all_gather_object
+    all_gather_object,
+    all_reduce,
+    ReduceOp
 )
 from torch.nn.parallel import DistributedDataParallel as DDP
 from torch.optim.lr_scheduler import ReduceLROnPlateau
@@ -296,11 +301,14 @@ class Trainer:
         self.best_models_dir = os.path.join(self.log_dir, 'best')
         self.checkpoints_dir = os.path.join(self.log_dir, 'checkpoints')
         self.loggings_dir = os.path.join(self.log_dir, 'logging')
-        self.outputs_dir = os.path.join(self.log_dir, 'output')
+        relative_log_dir = os.path.relpath(self.log_dir, 'logs')
+        if relative_log_dir == os.pardir or relative_log_dir.startswith(os.pardir + os.sep):
+            relative_log_dir = os.path.join(os.path.basename(os.path.normpath(self.logging_dir)), self.model_name)
+
+        self.outputs_dir = os.path.join('outputs', relative_log_dir)
         os.makedirs(self.best_models_dir, exist_ok=True)
         os.makedirs(self.checkpoints_dir, exist_ok=True)
         os.makedirs(self.loggings_dir, exist_ok=True)
-        os.makedirs(self.outputs_dir, exist_ok=True)
 
         # Determine run index
         self.run_name = self._get_next_run_index()
@@ -452,7 +460,13 @@ class Trainer:
                 'scheduler_state_dict': self.scheduler.state_dict() if self.scheduler else None,
                 'history': self.history
             }
-            torch.save(checkpoint, self.checkpoint_path)
+            temporary = self.checkpoint_path + '.tmp'
+            try:
+                torch.save(checkpoint, temporary)
+                os.replace(temporary, self.checkpoint_path)
+            finally:
+                if os.path.exists(temporary):
+                    os.unlink(temporary)
 
     def load_checkpoint(self, checkpoint_path: str) -> None:
         """
@@ -689,16 +703,62 @@ class Trainer:
 
         return step % int(self.eval_steps) == 0
 
+    @contextmanager
+    def _interrupt_guard(self) -> Generator[None, None, None]:
+        self._stop_requested = False
+        previous_handler = None
+        installed = threading.current_thread() is threading.main_thread()
+
+        def handle_interrupt(signum: int, frame: Any) -> None:
+            if self._stop_requested:
+                raise KeyboardInterrupt
+
+            self._stop_requested = True
+            print("Stop requested; finishing the current update before saving. Interrupt again to force exit.", flush=True)
+
+        if installed:
+            previous_handler = signal.signal(signal.SIGINT, handle_interrupt)
+
+        try:
+            yield
+            if self._stop_requested and self.rank == 0:
+                if self.checkpoint_path:
+                    print(f"Training stopped. Resume checkpoint: {self.checkpoint_path}", flush=True)
+                else:
+                    print("Training stopped; checkpoint saving is disabled (`save_ckpt=False`).", flush=True)
+
+        finally:
+            if installed:
+                signal.signal(signal.SIGINT, previous_handler)
+
+    def _stop_at_boundary(self) -> bool:
+        requested = self._stop_requested
+        if self._is_distributed:
+            flag = torch.tensor(int(requested), device=self.device)
+            all_reduce(flag, op=ReduceOp.MAX)
+            requested = bool(flag.item())
+            self._stop_requested = requested
+
+        return requested
+
     def train(self) -> Tuple[Dict[str, List[float]], nn.Module]:
         """
         Run training with the configured callbacks and validation cadence.
+
+        On the main thread, the first SIGINT requests a stop after a complete
+        update and saves when `save_ckpt=True`. A second SIGINT forces exit.
 
         Returns
         -------
         Tuple[Dict[str, List[float]], nn.Module]
             Training history and the model used by this trainer.
         """
+        with self._interrupt_guard():
+            return self._train_impl()
+
+    def _train_impl(self) -> Tuple[Dict[str, List[float]], nn.Module]:
         epoch = self.start_epoch
+        global_bar = None
         try:
             # Callback before training
             for cb in self.callbacks:
@@ -806,6 +866,16 @@ class Trainer:
                         if should_stop:
                             break
 
+                    if self._stop_at_boundary() and batch_idx + 1 < len(self.train_loader):
+                        self.save_checkpoint(
+                            epoch=epoch,
+                            global_step=step,
+                            epoch_progress=epoch + (batch_idx + 1) / len(self.train_loader),
+                            epoch_state=epoch_state
+                        )
+                        should_stop = True
+                        break
+
                 if should_stop:
                     break
 
@@ -840,6 +910,15 @@ class Trainer:
                             logs=logs
                         )
 
+                if self._stop_at_boundary():
+                    self.save_checkpoint(
+                        epoch=epoch,
+                        global_step=(epoch + 1) * len(self.train_loader),
+                        epoch_progress=epoch + 1,
+                        epoch_state=epoch_state
+                    )
+                    should_stop = True
+
                 if should_stop:
                     break
 
@@ -851,6 +930,10 @@ class Trainer:
                 print(f"\nTraining interrupted at epoch {epoch + 1}.")
 
             cleanup_ddp()
+            raise
+        finally:
+            if global_bar is not None and hasattr(global_bar, 'close'):
+                global_bar.close()
 
         return self.history, self.model
 
@@ -868,7 +951,8 @@ class Trainer:
         loss_type : str
             Prediction conversion: `cross_entropy`, bce, or unchanged outputs.
         plot : Callable or List[Callable], optional
-            Optional callable or callables receiving targets and predictions.
+            Optional callable or callables receiving targets, predictions, and
+            `savefig` (a PNG path when saving is enabled, otherwise None).
 
         Returns
         -------
@@ -972,13 +1056,13 @@ class Trainer:
                             f"{self.run_name}_viz_{i + 1}.png"
                         )
                         output_path = output_path if self.save_fig else None
-                        viz(y_true, y_pred, save_fig=output_path)
+                        viz(y_true, y_pred, savefig=output_path)
                 else:
                     output_path = os.path.join(
                         self.outputs_dir,
                         f"{self.run_name}.png"
                     )
                     output_path = output_path if self.save_fig else None
-                    plot(y_true, y_pred, save_fig=output_path)
+                    plot(y_true, y_pred, savefig=output_path)
 
         return test_loss, test_metric, y_true, y_pred

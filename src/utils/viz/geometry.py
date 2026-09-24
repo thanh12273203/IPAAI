@@ -1,4 +1,5 @@
-from typing import Optional, Sequence, Tuple
+from pathlib import Path
+from typing import Optional, Sequence, Tuple, Union
 
 import matplotlib.pyplot as plt
 from matplotlib.figure import Figure
@@ -6,13 +7,18 @@ from matplotlib.figure import Figure
 import torch
 from torch import Tensor
 
+from ._figure import _finish_figure
+
 
 def plot_camera_reference_points(
     images: Tensor,
     pixels: Tensor,
     valid_mask: Tensor,
-    camera_names: Optional[Sequence[str]] = None
-) -> Figure:
+    camera_names: Optional[Sequence[str]] = None,
+    *,
+    savefig: Optional[Union[str, Path]] = None,
+    show: bool = True
+) -> Optional[Figure]:
     """
     Overlay valid projected reference points on camera RGB images.
 
@@ -28,11 +34,16 @@ def plot_camera_reference_points(
     camera_names : Sequence[str], optional
         Optional labels in the same order as the cameras.
 
+    savefig : str or Path, optional
+        Save a 300-DPI PNG to this path before display; None skips saving.
+    show : bool
+        Show and close the completed figure when True. False returns it for
+        composition or headless callers, which then own closing it.
+
     Returns
     -------
-    Figure
-        Matplotlib figure with at most three cameras per row. No files are
-        written and plt.show is not called.
+    Figure or None
+        Camera panels, returned only when `show=False`. Otherwise shown once.
     """
     if images.ndim != 4 or images.shape[1] != 3 or images.shape[0] == 0:
         raise ValueError("Display images must have shape `[C, 3, H, W]`.")
@@ -55,9 +66,11 @@ def plot_camera_reference_points(
     figure, axes = plt.subplots(
         rows,
         columns,
-        figsize=(6 * columns, 4 * rows),
-        squeeze=False
+        figsize=(4 * columns, 3 * rows),
+        squeeze=False,
+        layout='constrained'
     )
+    figure.get_layout_engine().set(h_pad=0.15, hspace=0.18)
     for index, axis in enumerate(axes.flat):
         if index >= cameras:
             axis.set_visible(False)
@@ -71,15 +84,17 @@ def plot_camera_reference_points(
         axis.set_ylim(images.shape[-2] - 0.5, -0.5)
         axis.set_axis_off()
 
-    figure.tight_layout()
-    return figure
+    return _finish_figure(figure, savefig, show)
 
 
 def plot_bev_alignment(
     previous_bev: Tensor,
     aligned_bev: Tensor,
-    bev_range: Tuple[float, ...] = (-51.2, -51.2, 51.2, 51.2)
-) -> Figure:
+    bev_range: Tuple[float, ...] = (-51.2, -51.2, 51.2, 51.2),
+    *,
+    savefig: Optional[Union[str, Path]] = None,
+    show: bool = True
+) -> Optional[Figure]:
     """
     Compare historical BEV features before and after ego-motion compensation.
 
@@ -92,11 +107,17 @@ def plot_bev_alignment(
     bev_range : Tuple[float, ...]
         Metric outer edges (xmin, ymin, xmax, ymax).
 
+    savefig : str or Path, optional
+        Save a 300-DPI PNG to this path before display; None skips saving.
+    show : bool
+        Show and close the completed figure when True. False returns it for
+        composition or headless callers, which then own closing it.
+
     Returns
     -------
-    Figure
+    Figure or None
         Side-by-side channel-L2 magnitudes with shared color scale and metric
-        axes. No file is written. This is a diagnostic, not temporal attention.
+        axes, returned when `show=False`. This is a feature diagnostic.
     """
     if previous_bev.ndim != 3 or previous_bev.shape != aligned_bev.shape:
         raise ValueError("BEV features must have matching `[C, H, W]` shapes.")
@@ -105,7 +126,7 @@ def plot_bev_alignment(
         tensor.detach().float().norm(dim=0).cpu().numpy()
         for tensor in (previous_bev, aligned_bev)
     ]
-    figure, axes = plt.subplots(1, 2, figsize=(10, 5))
+    figure, axes = plt.subplots(1, 2, figsize=(8, 4))
     extent = (bev_range[0], bev_range[2], bev_range[1], bev_range[3])
     maximum = max(float(value.max()) for value in values)
     for axis, value, title in zip(axes, values, ('Previous ego', 'Aligned to current ego')):
@@ -115,4 +136,4 @@ def plot_bev_alignment(
         axis.set_ylabel('Ego y (m)')
 
     figure.tight_layout()
-    return figure
+    return _finish_figure(figure, savefig, show)

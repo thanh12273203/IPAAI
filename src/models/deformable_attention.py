@@ -130,8 +130,8 @@ class MultiScaleDeformableAttention(nn.Module):
     -----
     Implements the multi-scale aggregation in Deformable DETR equation (3),
     with radial offset initialization and uniform initial attention weights.
-    Offset/logit projections, coordinate construction, bilinear sampling, and
-    accumulation remain FP32. Value/output projections may use autocast.
+    Value/offset/logit projections, coordinate construction, bilinear sampling,
+    and accumulation remain FP32. The output projection may use autocast.
     No residual, normalization, dropout, positional encoding, camera pooling,
     BEV-height aggregation, or temporal state is included here.
 
@@ -308,7 +308,11 @@ class MultiScaleDeformableAttention(nn.Module):
                 projected.append(projection_cache[cache_key])
                 continue
 
-            value = self.value_proj(feature.permute(0, 2, 3, 1))
+            # Large finite image features can overflow this projection in FP16.
+            # Casting after the linear operation cannot recover lost values.
+            with torch.autocast(device_type=feature.device.type, enabled=False):
+                value = self.value_proj(feature.permute(0, 2, 3, 1).float())
+
             if feature_valid_masks is not None:
                 value = value.masked_fill(~feature_valid_masks[level][..., None], 0)
 

@@ -30,6 +30,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument('--dataroot', type=Path, default=Path('data'), help="Installed raw nuScenes keyframes and metadata.")
     parser.add_argument('--manifest', type=Path, help="Reuse an existing manifest; otherwise generate a scene split for this run.")
     parser.add_argument('--output-dir', type=Path, default=Path('outputs/data_preparation'))
+    parser.add_argument('--log-dir', type=Path, default=Path('logs/data_preparation'))
     parser.add_argument('--subset-size', type=int, default=200)
     parser.add_argument('--validation-fraction', type=float, default=0.1)
     parser.add_argument('--seed', type=int, default=42)
@@ -64,13 +65,14 @@ def main(
     model_dim: int,
     backbone_checkpoint: Optional[Path],
     freeze_batch_norm: bool,
-    precision: str
+    precision: str,
+    log_dir: Path = Path('logs/data_preparation')
 ) -> None:
-    resolved_device = torch.device(device)
-    if resolved_device.type == 'cuda' and not torch.cuda.is_available():
+    device = torch.device(device)
+    if device.type == 'cuda' and not torch.cuda.is_available():
         raise RuntimeError("CUDA was requested but is unavailable in the active environment.")
 
-    if precision != 'fp32' and resolved_device.type != 'cuda':
+    if precision != 'fp32' and device.type != 'cuda':
         raise ValueError("Mixed-precision feature previews require CUDA; use fp32 on CPU.")
     if precision == 'bf16' and not torch.cuda.is_bf16_supported():
         raise ValueError("BF16 is not supported by the selected CUDA environment.")
@@ -86,7 +88,7 @@ def main(
         image_size=tuple(image_size),
         batch_size=batch_size,
         num_workers=num_workers,
-        pin_memory=resolved_device.type == 'cuda',
+        pin_memory=device.type == 'cuda',
         seed=seed
     )
     set_seed(config.seed, deterministic=False)
@@ -105,10 +107,12 @@ def main(
 
     run_dir = output_dir / datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S_%fZ')
     run_dir.mkdir(parents=True, exist_ok=False)
-    manifest_path = save_scene_split_manifest(scene_manifest, run_dir / 'scene_manifest.json', overwrite=False)
+    artifact_dir = log_dir / run_dir.name
+    artifact_dir.mkdir(parents=True, exist_ok=False)
+    manifest_path = save_scene_split_manifest(scene_manifest, artifact_dir / 'scene_manifest.json', overwrite=False)
     config = replace(config, manifest_path=str(manifest_path.resolve()))
-    config.save(run_dir / 'data_config.json')
-    model_config.save(run_dir / 'model_config.json')
+    config.save(artifact_dir / 'data_config.json')
+    model_config.save(artifact_dir / 'model_config.json')
     print(f"Indexing {len(scene_manifest.train_scenes)} training and {len(scene_manifest.validation_scenes)} validation scenes...", flush=True)
     train_loader = build_nuscenes_dataloader(config, split='train')
     validation_loader = build_nuscenes_dataloader(config, split='validation')
@@ -124,43 +128,51 @@ def main(
         raw_dataset = copy.copy(train_loader.dataset)
         raw_dataset.image_transform = None
         raw_sample = raw_dataset[example_index]
-        figure = plot_raw_sample(raw_sample)
-        figure.savefig(run_dir / '01_raw.png', dpi=120)
+        figure = plot_raw_sample(raw_sample, savefig=run_dir / '01_raw.png', show=False)
         plt.close(figure)
         del raw_sample, raw_dataset
 
-        figure = plot_preprocessed_sample(sample, config)
-        figure.savefig(run_dir / '02_preprocessed.png', dpi=120)
+        figure = plot_preprocessed_sample(
+            sample,
+            config,
+            savefig=run_dir / '02_preprocessed.png',
+            show=False
+        )
         plt.close(figure)
-        figures = plot_model_batch(preview_batch, config)
-        for name, figure in figures.items():
-            figure.savefig(run_dir / f'03_{name}.png', dpi=120)
+        figures = plot_model_batch(
+            preview_batch,
+            config,
+            savefig=run_dir / '03.png',
+            show=False
+        )
+        for figure in figures.values():
             plt.close(figure)
 
     # Actual shuffled training batch, including the configured physical batch size.
-    batch = move_batch_to_device(next(iter(train_loader)), resolved_device)
-    image_encoder = ImageEncoder(model_config).to(resolved_device)
+    batch = move_batch_to_device(next(iter(train_loader)), device)
+    image_encoder = ImageEncoder(model_config).to(device)
     image_encoder.eval()
-    if resolved_device.type == 'cuda':
-        torch.cuda.reset_peak_memory_stats(resolved_device)
+    if device.type == 'cuda':
+        torch.cuda.reset_peak_memory_stats(device)
 
     amp_dtype = torch.bfloat16 if precision == 'bf16' else torch.float16
-    with torch.inference_mode(), torch.autocast(device_type=resolved_device.type, dtype=amp_dtype, enabled=precision != 'fp32'):
+    with torch.inference_mode(), torch.autocast(device_type=device.type, dtype=amp_dtype, enabled=precision != 'fp32'):
         features = image_encoder(batch['images'][:, -1])
         if not all(torch.isfinite(level).all() for level in features):
             raise RuntimeError("Non-finite image features.")
 
         # Optional feature preview: the same sample as the preceding pipeline figures.
         if not no_visualizations:
-            preview_images = preview_batch['images'][:, -1].to(resolved_device)
+            preview_images = preview_batch['images'][:, -1].to(device)
             preview_features = image_encoder(preview_images)
             figure = plot_image_features(
                 images=preview_images,
                 features=preview_features,
                 config=config,
-                initialization=image_encoder.backbone.initialization['source']
+                initialization=image_encoder.backbone.initialization['source'],
+                savefig=run_dir / '04_image_features.png',
+                show=False
             )
-            figure.savefig(run_dir / '04_image_features.png', dpi=120)
             plt.close(figure)
 
     feature_summary = {
@@ -174,8 +186,8 @@ def main(
         'deterministic_algorithms': torch.are_deterministic_algorithms_enabled(),
         'torch_version': str(torch.__version__),
         'mode': 'eval',
-        'peak_cuda_allocated_bytes': torch.cuda.max_memory_allocated(resolved_device) if resolved_device.type == 'cuda' else None,
-        'peak_cuda_reserved_bytes': torch.cuda.max_memory_reserved(resolved_device) if resolved_device.type == 'cuda' else None
+        'peak_cuda_allocated_bytes': torch.cuda.max_memory_allocated(device) if device.type == 'cuda' else None,
+        'peak_cuda_reserved_bytes': torch.cuda.max_memory_reserved(device) if device.type == 'cuda' else None
     }
     (run_dir / 'feature_summary.json').write_text(json.dumps(feature_summary, indent=2) + '\n', encoding='utf-8')
     summary = {
@@ -196,7 +208,8 @@ def main(
     (run_dir / 'batch_summary.json').write_text(json.dumps(summary, indent=2) + '\n', encoding='utf-8')
     print(f"Ready: {len(train_loader.dataset)} train / {len(validation_loader.dataset)} validation keyframes.")
     print(f"Batch images: `{list(batch['images'].shape)}`, {batch['images'].dtype}, {batch['images'].device}.")
-    print(f"Artifacts: {run_dir.resolve()}")
+    print(f"Visualizations and results: {run_dir.resolve()}")
+    print(f"Run configuration: {artifact_dir.resolve()}")
     print(f"FPN feature shapes: `{[list(level.shape) for level in features]}`.")
     # This preview uses eval/inference mode. The trainer will call train() and
     # recompute features with gradients for current frames; these tensors are diagnostics.
@@ -223,5 +236,6 @@ if __name__ == '__main__':
         model_dim=args.model_dim,
         backbone_checkpoint=args.backbone_checkpoint,
         freeze_batch_norm=args.freeze_batch_norm,
-        precision=args.precision
+        precision=args.precision,
+        log_dir=args.log_dir
     )

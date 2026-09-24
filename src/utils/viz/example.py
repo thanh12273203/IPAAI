@@ -1,4 +1,5 @@
-from typing import Any, Dict, List
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Union
 
 import matplotlib.pyplot as plt
 from matplotlib.figure import Figure
@@ -6,6 +7,7 @@ from matplotlib.figure import Figure
 import torch
 from torch import Tensor
 
+from ._figure import _finish_figure
 from .boxes import plot_camera_boxes
 from ..data.nuscenes_dataset import CAMERA_CHANNELS
 from ..geometry.boxes import BOX_EDGES, box_corners
@@ -20,18 +22,23 @@ def _display_rgb(images: Tensor, config: DataConfig) -> Tensor:
 
 
 def _camera_panels(images: Tensor, names: Any, title: str) -> Figure:
-    figure, axes = plt.subplots(2, 3, figsize=(16, 7), squeeze=False)
+    figure, axes = plt.subplots(2, 3, figsize=(12, 6), squeeze=False, layout='constrained')
+    figure.get_layout_engine().set(h_pad=0.15, hspace=0.18)
     for image, name, axis in zip(images, names, axes.flat):
         axis.imshow(image.detach().cpu().permute(1, 2, 0))
-        axis.set_title(name)
+        axis.set_title(name, pad=10)
         axis.axis('off')
 
-    figure.suptitle(title)
-    figure.tight_layout(rect=(0, 0, 1, 0.91))
+    figure.suptitle(title, fontsize=10)
     return figure
 
 
-def plot_raw_sample(sample: Dict[str, Any]) -> Figure:
+def plot_raw_sample(
+    sample: Dict[str, Any],
+    *,
+    savefig: Optional[Union[str, Path]] = None,
+    show: bool = True
+) -> Optional[Figure]:
     """
     Show the current keyframe's six original camera images.
 
@@ -40,27 +47,40 @@ def plot_raw_sample(sample: Dict[str, Any]) -> Figure:
     sample : Dict[str, Any]
         Untransformed dataset sample with uint8 images `[T, 6, 3, H, W]`.
 
+    savefig : str or Path, optional
+        Save a 300-DPI PNG to this path before display; None skips saving.
+    show : bool
+        Show and close the completed figure when True. False returns it for
+        composition or headless callers, which then own closing it.
+
     Returns
     -------
-    Figure
+    Figure or None
         Raw camera mosaic with resolution, sample identity, and annotation count.
-        No files are written; the caller owns the figure lifecycle.
+        Returned only when `show=False`; otherwise displayed once.
     """
     images = sample['images'][-1]
     if images.dtype != torch.uint8 or images.ndim != 4 or images.shape[:2] != (6, 3):
         raise ValueError("Raw images must be uint8 with shape `[6, 3, H, W]`.")
 
     height, width = images.shape[-2:]
-    return _camera_panels(
+    figure = _camera_panels(
         images,
         sample['camera_channels'],
         f"1. Raw keyframe | {width} × {height} RGB uint8 | "
         f"{len(sample['targets']['labels'])} supported-category annotations\n"
         f"Sample: {sample['sample_token']}"
     )
+    return _finish_figure(figure, savefig, show)
 
 
-def plot_preprocessed_sample(sample: Dict[str, Any], config: DataConfig) -> Figure:
+def plot_preprocessed_sample(
+    sample: Dict[str, Any],
+    config: DataConfig,
+    *,
+    savefig: Optional[Union[str, Path]] = None,
+    show: bool = True
+) -> Optional[Figure]:
     """
     Show resized cameras while reporting the actual normalized tensor values.
 
@@ -71,9 +91,15 @@ def plot_preprocessed_sample(sample: Dict[str, Any], config: DataConfig) -> Figu
     config : DataConfig
         Normalization settings used by the dataset.
 
+    savefig : str or Path, optional
+        Save a 300-DPI PNG to this path before display; None skips saving.
+    show : bool
+        Show and close the completed figure when True. False returns it for
+        composition or headless callers, which then own closing it.
+
     Returns
     -------
-    Figure
+    Figure or None
         Current-frame camera mosaic. Normalization is reversed only for RGB
         display; title statistics refer to the unmodified normalized tensor.
     """
@@ -82,20 +108,24 @@ def plot_preprocessed_sample(sample: Dict[str, Any], config: DataConfig) -> Figu
         raise ValueError("Preprocessed images must be FP32 with configured shape `[6, 3, H, W]`.")
 
     height, width = images.shape[-2:]
-    return _camera_panels(
+    figure = _camera_panels(
         _display_rgb(images, config),
         sample['camera_channels'],
         f"2. Preprocessed | {width} × {height} | resized intrinsics | FP32 normalized RGB\n"
         f"Tensor range: {images.min().item():.2f} to {images.max().item():.2f} | "
         "Normalization reversed for display"
     )
+    return _finish_figure(figure, savefig, show)
 
 
 def plot_model_batch(
     batch: Dict[str, Any],
     config: DataConfig,
-    sample_index: int = 0
-) -> Dict[str, Figure]:
+    sample_index: int = 0,
+    *,
+    savefig: Optional[Union[str, Path]] = None,
+    show: bool = True
+) -> Optional[Dict[str, Figure]]:
     """
     Visualize temporal model inputs and current-ego ground-truth targets.
 
@@ -109,18 +139,25 @@ def plot_model_batch(
     sample_index : int
         Batch entry to display.
 
+    savefig : str or Path, optional
+        PNG path prefix: saves `<stem>_temporal_inputs.png`,
+        `<stem>_camera_targets.png`, and `<stem>_bev_targets.png` at 300 DPI.
+    show : bool
+        Show and close the completed figure when True. False returns it for
+        composition or headless callers, which then own closing it.
+
     Returns
     -------
-    Dict[str, Figure]
+    Dict[str, Figure] or None
         Temporal camera grid, current-camera ground-truth overlays, and a BEV
         target/encoding summary. These are inputs and targets, not predictions
-        or learned BEV features. The caller saves or shows and closes figures.
+        or learned BEV features. Returned only when `show=False`.
     """
     images = batch['images'][sample_index]
     valid = batch['frame_valid_mask'][sample_index].detach().cpu()
     target = batch['targets'][sample_index]
     frames = len(images)
-    figure, axes = plt.subplots(frames, 6, figsize=(20, 2.6 * frames), squeeze=False)
+    figure, axes = plt.subplots(frames, 6, figsize=(14, 2.2 * frames), squeeze=False)
     timestamps = batch['timestamps'][sample_index].detach().cpu()
     for time, row in enumerate(axes):
         display = _display_rgb(images[time], config)
@@ -139,21 +176,22 @@ def plot_model_batch(
     figure.suptitle(
         f"3. Model-ready temporal cameras | tensor `{list(batch['images'].shape)}` | "
         f"{batch['images'].dtype} on {batch['images'].device}\n"
-        f"Sample: {batch['sample_tokens'][sample_index]} | RGB unnormalized only for display"
+        f"Sample: {batch['sample_tokens'][sample_index]} | RGB unnormalized only for display",
+        fontsize=10
     )
-    figure.tight_layout(rect=(0, 0, 1, 0.93))
+    figure.tight_layout(rect=(0, 0, 1, 0.93), h_pad=3.0)
     camera_figure = plot_camera_boxes(
         images=_display_rgb(images[-1], config),
         boxes=target['boxes'].detach().cpu(),
         camera_from_ego=batch['camera_from_ego'][sample_index, -1].detach().cpu(),
         intrinsics=batch['camera_intrinsics'][sample_index, -1].detach().cpu(),
         rotations=target['rotations_ego'].detach().cpu(),
-        camera_names=batch['camera_channels']
+        camera_names=batch['camera_channels'],
+        show=False
     )
     camera_figure.suptitle("Current-frame ground truth | filtered targets with full annotation rotations")
-    camera_figure.tight_layout(rect=(0, 0, 1, 0.93))
 
-    summary, (bev_axis, text_axis) = plt.subplots(1, 2, figsize=(15, 7))
+    summary, (bev_axis, text_axis) = plt.subplots(1, 2, figsize=(12, 6), layout='constrained')
     corners = box_corners(target['boxes'], target['rotations_ego']).detach().cpu()
     for points in corners:
         for first, second in BOX_EDGES:
@@ -180,10 +218,21 @@ def plot_model_batch(
         "Geometry stays FP32. LiDAR is auxiliary metadata.\n"
         "No model forward or predictions yet.",
         va='top',
-        fontsize=11
+        fontsize=9
     )
-    summary.tight_layout()
-    return {'temporal_inputs': figure, 'camera_targets': camera_figure, 'bev_targets': summary}
+    figures = {'temporal_inputs': figure, 'camera_targets': camera_figure, 'bev_targets': summary}
+    for name, item in figures.items():
+        path = None if savefig is None else Path(savefig).with_name(f'{Path(savefig).stem}_{name}.png')
+        _finish_figure(item, path, show=False)
+
+    if show:
+        plt.show()
+        for item in figures.values():
+            plt.close(item)
+
+        return None
+
+    return figures
 
 
 def plot_image_features(
@@ -191,8 +240,11 @@ def plot_image_features(
     features: List[Tensor],
     config: DataConfig,
     initialization: str,
-    sample_index: int = 0
-) -> Figure:
+    sample_index: int = 0,
+    *,
+    savefig: Optional[Union[str, Path]] = None,
+    show: bool = True
+) -> Optional[Figure]:
     """
     Show current camera inputs and FPN activation magnitudes at three scales.
 
@@ -209,9 +261,15 @@ def plot_image_features(
     sample_index : int
         Batch entry to display.
 
+    savefig : str or Path, optional
+        Save a 300-DPI PNG to this path before display; None skips saving.
+    show : bool
+        Show and close the completed figure when True. False returns it for
+        composition or headless callers, which then own closing it.
+
     Returns
     -------
-    Figure
+    Figure or None
         RGB row followed by channel-RMS activation heatmaps. Each feature row
         uses a common color scale across cameras; these are not predictions or
         attention weights. Scratch features are untrained activations.
@@ -221,11 +279,11 @@ def plot_image_features(
     if any(level.ndim != 5 or level.shape[:2] != images.shape[:2] for level in features):
         raise ValueError("Feature batches and camera counts must match the input images.")
 
-    figure, axes = plt.subplots(4, 6, figsize=(20, 11), constrained_layout=True)
+    figure, axes = plt.subplots(4, 6, figsize=(14, 8), constrained_layout=True)
     display = _display_rgb(images[sample_index], config)
     for camera, name in enumerate(CAMERA_CHANNELS):
         axes[0, camera].imshow(display[camera].permute(1, 2, 0))
-        axes[0, camera].set_title(name, fontsize=9)
+        axes[0, camera].set_title(name, fontsize=8)
         axes[0, camera].axis('off')
 
     for row, (stride, level) in enumerate(zip((16, 32, 64), features), start=1):
@@ -233,10 +291,10 @@ def plot_image_features(
         maximum = max(magnitude.max().item(), 1e-8)
         for camera, axis in enumerate(axes[row]):
             heatmap = axis.imshow(magnitude[camera], vmin=0, vmax=maximum, cmap='magma', interpolation='nearest')
-            axis.set_title(f"1/{stride} | `{list(level.shape[-3:])}`", fontsize=9)
+            axis.set_title(f"1/{stride} | `{list(level.shape[-3:])}`", fontsize=8)
             axis.axis('off')
 
         figure.colorbar(heatmap, ax=list(axes[row]), shrink=0.75, label='Channel RMS')
 
-    figure.suptitle(f"4. Image features | backbone: {initialization} | FPN untrained | no detection head")
-    return figure
+    figure.suptitle(f"4. Image features | backbone: {initialization} | FPN untrained | no detection head", fontsize=10)
+    return _finish_figure(figure, savefig, show)
