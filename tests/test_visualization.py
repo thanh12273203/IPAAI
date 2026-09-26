@@ -1,7 +1,6 @@
 from pathlib import Path
 from typing import Callable
 
-import matplotlib
 import matplotlib.pyplot as plt
 import pytest
 
@@ -10,7 +9,7 @@ import torch
 from src.configs import DataConfig, ModelConfig
 from src.models import ImageEncoder
 from src.utils.data import bevformer_collate_fn
-from src.utils.viz.geometry import plot_bev_alignment, plot_camera_reference_points
+from src.utils.viz import plot_bev_alignment, plot_camera_reference_points
 
 
 # Batching
@@ -139,3 +138,23 @@ def test_feature_preview_preserves_features() -> None:
         figure.canvas.draw()
     finally:
         plt.close(figure)
+
+
+def test_class_colors_and_pca_features_preserve_information() -> None:
+    from src.utils.viz import plot_bev_boxes, plot_bev_features, plot_camera_boxes
+
+    boxes = torch.tensor([[0., 0., 10., 2., 4., 2., 0.], [2., 0., 10., 1., 1., 2., 0.]])
+    labels = torch.tensor([0, 8])
+    intrinsics = torch.tensor([[[10., 0., 20.], [0., 10., 20.], [0., 0., 1.]]])
+    bev = plot_bev_boxes(boxes, labels=labels, show=False)
+    camera = plot_camera_boxes(torch.zeros(1, 3, 40, 40), boxes, torch.eye(4)[None], intrinsics, labels=labels, show=False)
+    features = torch.nn.functional.layer_norm(torch.randn(8, 8, 16), (16,)).permute(2, 0, 1)
+    figure = plot_bev_features(features, show=False)
+    try:
+        assert bev.axes[0].lines[0].get_color() != bev.axes[0].lines[12].get_color()
+        assert camera.axes[0].lines[0].get_color() == bev.axes[0].lines[0].get_color()
+        assert figure.axes[0].images[0].get_array().std() > 0.1
+        assert 'not semantic' in figure.axes[0].get_title()
+    finally:
+        for item in (bev, camera, figure):
+            plt.close(item)

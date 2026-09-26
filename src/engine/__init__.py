@@ -1,5 +1,5 @@
 from .trainer import Trainer
-from .temporal import temporal_detection_forward
+from .temporal import TemporalBEVState, temporal_detection_forward
 from .bevformer_trainer import BEVFormerTrainer
 from .overfit import (
     measure_overfit,

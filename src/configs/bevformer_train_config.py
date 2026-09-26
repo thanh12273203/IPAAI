@@ -40,6 +40,10 @@ class BEVFormerTrainConfig(TrainConfig):
         validation, epoch-end, and clean-stop checkpoints. Retains one latest
         resumable checkpoint and one best model per run.
 
+    validation_mode : str
+        `chronological` carries BEV through each scene in timestamp order.
+        `window` rebuilds training-style history independently per target.
+
     Notes
     -----
     Inherits generic optimizer, scheduler, callback, logging, and validation
@@ -63,8 +67,15 @@ class BEVFormerTrainConfig(TrainConfig):
     validate_at_epoch_end: bool = True
     max_optimizer_steps: Optional[int] = None
     checkpoint_steps: int = 0
+    validation_mode: str = 'chronological'
 
     def __post_init__(self) -> None:
+        if self.scheduler is not None and self.scheduler.get('name') == 'warmup_cosine_lr' and self.scheduler_interval != 'optimizer_step':
+            raise ValueError("Warmup cosine requires `scheduler_interval='optimizer_step'`.")
+
+        if self.validation_mode not in ('chronological', 'window'):
+            raise ValueError("`validation_mode` must be chronological or window.")
+
         if self.validation_precision not in (None, 'fp32'):
             raise ValueError("`validation_precision` must be None or 'fp32'.")
         if any(type(value) is not bool for value in (self.shuffle_train, self.validate_at_epoch_end, self.check_component_gradients)):

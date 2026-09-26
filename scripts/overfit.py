@@ -72,6 +72,8 @@ def _save_previews(
             figure = plot_detection_comparison(
                 batch['targets'][0]['boxes'],
                 predictions['boxes'],
+                target_labels=batch['targets'][0]['labels'],
+                predicted_labels=predictions['labels'],
                 bev_range=(bounds[0], bounds[1], bounds[3], bounds[4]),
                 title=f"{stage}: fixed sample {index}",
                 savefig=directory / f'{stage}_{index}_bev.png',
@@ -84,6 +86,7 @@ def _save_previews(
                 figure = plot_camera_boxes(
                     images=images,
                     boxes=boxes.cpu(),
+                    labels=(predictions if name == 'predictions' else batch['targets'][0])['labels'].cpu(),
                     camera_from_ego=batch['camera_from_ego'][0, -1].cpu(),
                     intrinsics=batch['camera_intrinsics'][0, -1].cpu(),
                     title=f"{stage}: {name}, fixed sample {index}",
@@ -190,6 +193,7 @@ def main(
     print(f"Logs and checkpoints: {directory}", flush=True)
     print(f"Visualizations and results: {results_dir}", flush=True)
     train_config = BEVFormerTrainConfig(
+        validation_mode='window',
         optimizer={'name': 'adamw', 'kwargs': {'lr': learning_rate, 'weight_decay': 0.}},
         precision=precision,
         validation_precision='fp32',

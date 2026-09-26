@@ -13,6 +13,7 @@ from .nuscenes_dataset import (
     DETECTION_CLASSES,
     NuScenesDataset
 )
+from .nuscenes_download import download_nuscenes_archives, verify_nuscenes_download
 from .nuscenes_metadata import iter_metadata_records
 from .transforms import ImagePreprocessor, resize_intrinsics
 

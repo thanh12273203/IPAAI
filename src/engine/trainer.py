@@ -27,12 +27,13 @@ from torch.optim.lr_scheduler import ReduceLROnPlateau
 from torch.utils.data import Dataset, DataLoader
 from torch.utils.data.distributed import DistributedSampler
 
-from ..utils.batch import _move_batch
 from ..configs import TrainConfig
 from ..loss import LOSS_REGISTRY
 from ..optim import OPTIM_REGISTRY, SCHEDULER_REGISTRY
+from ..optim.schedulers import WarmupCosineLR
 from ..utils import (
     CALLBACK_REGISTRY,
+    move_batch,
     get_loss_from_config,
     get_optim_from_config,
     get_optim_wrapper_from_config,
@@ -374,7 +375,7 @@ class Trainer:
         )
 
     def _move_batch_to_device(self, batch: Any) -> Any:
-        return _move_batch(
+        return move_batch(
             batch,
             lambda tensor: tensor.to(self.device, non_blocking=self.pin_memory),
             self._move_batch_to_device,
@@ -391,6 +392,9 @@ class Trainer:
         valid_intervals = {'optimizer_step', 'epoch', 'validation'}
         if self.scheduler_interval not in valid_intervals:
             raise ValueError(f"scheduler_interval must be one of {sorted(valid_intervals)}.")
+        if isinstance(self.scheduler, WarmupCosineLR) and self.scheduler_interval != 'optimizer_step':
+            raise ValueError("Warmup cosine requires `scheduler_interval='optimizer_step'`.")
+
         if isinstance(self.scheduler, ReduceLROnPlateau) and self.scheduler_interval != 'validation':
             raise ValueError("ReduceLROnPlateau requires `scheduler_interval='validation'`.")
 

@@ -16,8 +16,14 @@ class ModelConfig(JsonConfig):
     model_dim : int
         Common FPN channel count; defaults to 128.
     backbone_checkpoint : str, optional
-        Explicit local ResNet18 state dictionary, optionally ImageNet pretrained.
+        Explicit local ResNet state dictionary, optionally ImageNet pretrained.
         None means scratch initialization. No weights are downloaded implicitly.
+    backbone_weights : str, optional
+        Explicit ImageNet weight identifier; None avoids automatic downloads.
+    query_init_std : float
+        Initial object-query spread; 1.0 matches the official embedding default.
+    head_hidden_layers : int
+        Hidden layers in each classification and regression prediction branch.
     freeze_batch_norm : bool
         Keep backbone BatchNorm running statistics fixed, including in train mode.
         Affine parameters remain trainable. Defaults to False for scratch runs.
@@ -83,6 +89,9 @@ class ModelConfig(JsonConfig):
     backbone_checkpoint: Optional[str] = None
     freeze_batch_norm: bool = False
     backbone: str = 'resnet18'
+    backbone_weights: Optional[str] = None
+    query_init_std: float = 1.0
+    head_hidden_layers: int = 2
     fpn_variant: str = 'c4_c5_topdown_p6_conv'
     num_attention_heads: int = 8
     num_sampling_points: int = 4
@@ -164,8 +173,16 @@ class ModelConfig(JsonConfig):
             raise ValueError("`model_dim` must be divisible by `num_attention_heads`.")
         if type(self.freeze_batch_norm) is not bool:
             raise ValueError("`freeze_batch_norm` must be Boolean.")
-        if self.backbone != 'resnet18' or self.fpn_variant != 'c4_c5_topdown_p6_conv':
+        if self.backbone not in ('resnet18', 'resnet50') or self.fpn_variant != 'c4_c5_topdown_p6_conv':
             raise ValueError("Unsupported backbone or FPN variant.")
+        allowed_weights = (None, 'IMAGENET1K_V1', 'IMAGENET1K_V2') if self.backbone == 'resnet50' else (None, 'IMAGENET1K_V1')
+        if self.backbone_weights not in allowed_weights or (self.backbone_weights is not None and self.backbone_checkpoint is not None):
+            raise ValueError("Choose supported backbone weights or a local checkpoint, not both.")
+        if not math.isfinite(self.query_init_std) or self.query_init_std <= 0:
+            raise ValueError("`query_init_std` must be finite and positive.")
+        if type(self.head_hidden_layers) is not int or self.head_hidden_layers < 1:
+            raise ValueError("`head_hidden_layers` must be a positive integer.")
+
         if self.backbone_checkpoint is not None and not isinstance(self.backbone_checkpoint, str):
             raise ValueError("`backbone_checkpoint` must be a path string or None.")
 

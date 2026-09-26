@@ -10,4 +10,4 @@ from .example import (
     plot_preprocessed_sample,
     plot_raw_sample
 )
-from .geometry import plot_bev_alignment, plot_camera_reference_points
+from .geometry import plot_bev_alignment, plot_bev_features, plot_camera_reference_points

@@ -20,10 +20,14 @@ class DataConfig(JsonConfig):
         xmin, ymin, zmin, xmax, ymax, zmax in reference-ego meters.
         Centers outside this half-open range are excluded from training targets.
 
+    filter_empty_boxes : bool
+        Require at least one LiDAR or radar point per annotation in the dataset.
+
     Notes
     -----
     Box encoding v1 is normalized xyz, log(wlh / 1 meter), sin(yaw),
-    cos(yaw). Velocity and sensor-point filtering are not enabled.
+    cos(yaw). Velocity is not enabled. Zero-sensor-point annotations are
+    excluded by default, following the official training validity flag.
     """
 
     dataroot: str = 'data'
@@ -38,8 +42,12 @@ class DataConfig(JsonConfig):
     pin_memory: bool = False
     seed: int = 42
     box_encoding: str = 'ego_xyz_logwlh_sincos_v1'
+    filter_empty_boxes: bool = True
 
     def __post_init__(self) -> None:
+        if type(self.filter_empty_boxes) is not bool:
+            raise ValueError("`filter_empty_boxes` must be Boolean.")
+
         for name in ('image_size', 'mean', 'std', 'center_range'):
             object.__setattr__(self, name, tuple(getattr(self, name)))
 

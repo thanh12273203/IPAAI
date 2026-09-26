@@ -70,6 +70,9 @@ class NuScenesDataset(Dataset):
     image_transform : Callable, optional
         Optional callable receiving one frame's images and intrinsics and
         returning the transformed pair. Applied before temporal stacking.
+    filter_empty_boxes : bool
+        Exclude annotations without any LiDAR or radar points. This only filters
+        labels; neither sensor is supplied to the camera model.
 
     Notes
     -----
@@ -89,6 +92,11 @@ class NuScenesDataset(Dataset):
 
     Construction validates selected scene chains and required keyframe paths.
     Large JSON tables are streamed; no non-keyframe sensor links are followed.
+
+    .. References::
+    Holger Caesar, Varun Bankiti, Alex H Lang, Sourabh Vora, Venice Erin Liong, Qiang Xu, Anush Krishnan, Yu Pan, Giancarlo Baldan, and Oscar Beijbom.
+    [nuScenes: A Multimodal Dataset for Autonomous Driving](https://arxiv.org/abs/1903.11027).
+    In *2020 IEEE/CVF conference on computer vision and pattern recognition (CVPR)*, pages 11618-11628. IEEE, 2020.
     """
 
     def __init__(
@@ -97,7 +105,8 @@ class NuScenesDataset(Dataset):
         manifest: Union[str, Path, SceneSplitManifest],
         split: str = 'train',
         history_frames: int = 3,
-        image_transform: Optional[Callable[[Tensor, Tensor], Tuple[Tensor, Tensor]]] = None
+        image_transform: Optional[Callable[[Tensor, Tensor], Tuple[Tensor, Tensor]]] = None,
+        filter_empty_boxes: bool = True
     ) -> None:
         if split not in {'train', 'validation'}:
             raise ValueError("split must be 'train' or 'validation'.")
@@ -116,6 +125,10 @@ class NuScenesDataset(Dataset):
         self.split = split
         self.history_frames = history_frames
         self.image_transform = image_transform
+        if type(filter_empty_boxes) is not bool:
+            raise ValueError("`filter_empty_boxes` must be Boolean.")
+
+        self.filter_empty_boxes = filter_empty_boxes
         references = (self.manifest.train_scenes if split == 'train' else self.manifest.validation_scenes)
         scenes = self._table('scene')
         for reference in self.manifest.selected_scenes:
@@ -217,7 +230,7 @@ class NuScenesDataset(Dataset):
             current global targets, history validity, and sensor metadata.
         """
         token = self.sample_tokens[index]
-        history = self._history[token]
+        history = self._history[token][-self.history_frames:] if self.history_frames else []
         real_tokens = history + [token]
         padding = self.history_frames - len(history)
         frames = [self._load_frame(frame_token) for frame_token in real_tokens]
@@ -240,6 +253,7 @@ class NuScenesDataset(Dataset):
             'ego_pose_timestamps': torch.tensor([frame['lidar']['timestamp'] for frame in frames], dtype=torch.int64),
             'targets': self._targets(token),
             'sample_token': token,
+            'previous_sample_token': self.samples[token]['prev'],
             'scene_token': self.samples[token]['scene_token'],
             'frame_sample_tokens': tokens,
             'camera_channels': CAMERA_CHANNELS,
@@ -393,6 +407,13 @@ class NuScenesDataset(Dataset):
             detection_class = _CATEGORY_TO_CLASS.get(category)
             if detection_class is None:
                 continue
+
+            if self.filter_empty_boxes:
+                counts = [annotation.get(name) for name in ('num_lidar_pts', 'num_radar_pts')]
+                if any(type(count) is not int or count < 0 for count in counts):
+                    raise ValueError("Annotation sensor-point counts must be nonnegative integers.")
+                if sum(counts) == 0:
+                    continue
 
             pose = self._pose(annotation)
             size = self._tensor(annotation['size'], (3,), 'box size_wlh')

@@ -177,6 +177,9 @@ class BEVFormer(nn.Module):
     ----------
     config : ModelConfig, optional
         Persisted image and BEV encoder settings.
+    initialize_backbone : bool
+        False skips external backbone weights before loading a full checkpoint,
+        allowing offline resume while preserving the recorded configuration.
 
     Notes
     -----
@@ -192,10 +195,10 @@ class BEVFormer(nn.Module):
     *IEEE Transactions on Pattern Analysis and Machine Intelligence*, 47(3):2020-2036, 2024.
     """
 
-    def __init__(self, config: Optional[ModelConfig] = None) -> None:
+    def __init__(self, config: Optional[ModelConfig] = None, initialize_backbone: bool = True) -> None:
         super().__init__()
         self.config = config or ModelConfig()
-        self.image_encoder = ImageEncoder(self.config)
+        self.image_encoder = ImageEncoder(self.config, initialize_backbone=initialize_backbone)
         self.bev_encoder = BEVEncoder(self.config)
         self.detection_head = DetectionHead(self.config)
 

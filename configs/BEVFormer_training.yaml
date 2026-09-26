@@ -1,10 +1,10 @@
 # Repository-relative paths for future script/job training, including tmux.
 # Notebooks declare their settings directly in cells and do not load this file.
 experiment:
-  name: 'bevformer_lite_180train_20val'
+  name: 'bevformer_r50_256_180train_20val'
   device: 'auto'
   cpu_precision: 'fp32'
-  output_dir: 'outputs/bevformer_lite_180train_20val'
+  output_dir: 'outputs/bevformer_r50_256_180train_20val'
   resume_checkpoint: null
 
 split:
@@ -24,17 +24,21 @@ data:
   pin_memory: true
   seed: 42
   box_encoding: 'ego_xyz_logwlh_sincos_v1'
+  filter_empty_boxes: true
 
 model:
-  backbone: 'resnet18'
+  backbone: 'resnet50'
+  backbone_weights: 'IMAGENET1K_V1'
+  query_init_std: 1.0
+  head_hidden_layers: 2
   backbone_checkpoint: null
-  freeze_batch_norm: false
-  model_dim: 128
+  freeze_batch_norm: true
+  model_dim: 256
   bev_shape: [100, 100]
   bev_range: [-51.2, -51.2, 51.2, 51.2]
   box_z_range: [-5.0, 3.0]
   reference_height_range: [-5.0, 3.0]
-  num_encoder_layers: 1
+  num_encoder_layers: 3
   ffn_dim: 512
   encoder_dropout: 0.1
   num_attention_heads: 8
@@ -47,7 +51,7 @@ model:
   use_can_bus_embedding: false
   detach_history: true
   num_object_queries: 300
-  num_decoder_layers: 3
+  num_decoder_layers: 6
   num_decoder_heads: 8
   num_decoder_points: 4
   decoder_ffn_dim: 512
@@ -73,24 +77,34 @@ train:
   batch_size: 1
   num_epochs: 6
   max_optimizer_steps: null
-  gradient_accumulation_steps: 4
+  gradient_accumulation_steps: 8
   precision: 'fp16'
   validation_precision: 'fp32'
+  validation_mode: 'chronological'
   optimizer:
     name: 'adamw'
     kwargs:
       lr: 0.0002
       weight_decay: 0.01
-  scheduler: null
-  scheduler_interval: 'epoch'
+    paramwise_lr:
+      image_encoder.backbone: 0.1
+  scheduler:
+    name: 'warmup_cosine_lr'
+    kwargs:
+      total_steps: null  # resolved from dataset size, batch size, accumulation, and epochs
+      warmup_steps: 500
+      warmup_start_factor: 0.3333333333333333
+      min_lr_ratio: 0.001
+  scheduler_interval: 'optimizer_step'
   max_grad_norm: 35.0
   shuffle_train: true
   seed: 42
-  eval_strategy: 'epoch'
-  validate_at_epoch_end: true
-  checkpoint_steps: 100
-  logging_steps: 10
-  logging_dir: 'logs/bevformer_lite_180train_20val'
+  eval_strategy: 'steps'
+  eval_steps: 450
+  validate_at_epoch_end: false
+  checkpoint_steps: 0
+  logging_steps: 150
+  logging_dir: 'logs/bevformer_r50_256_180train_20val'
   num_workers: 0
   pin_memory: true
   progress_bar: false

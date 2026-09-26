@@ -76,7 +76,7 @@ def test_decoder_supervised_backward() -> None:
     assert torch.isfinite(bev.grad).all() and bev.grad.abs().sum() > 0
     for layer in head.layers:
         assert layer['regression'][-1].weight.grad.abs().sum() > 0
-        assert layer['classification'].weight.grad.abs().sum() > 0
+        assert layer['classification'][-1].weight.grad.abs().sum() > 0
 
 
 @pytest.mark.parametrize('invalid', ['nan', 'label', 'dimensions', 'yaw', 'batch'])

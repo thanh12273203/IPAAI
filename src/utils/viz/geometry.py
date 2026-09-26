@@ -1,7 +1,8 @@
 from pathlib import Path
-from typing import Optional, Sequence, Tuple, Union
+from typing import List, Optional, Sequence, Tuple, Union
 
 import matplotlib.pyplot as plt
+import numpy as np
 from matplotlib.figure import Figure
 
 import torch
@@ -87,6 +88,68 @@ def plot_camera_reference_points(
     return _finish_figure(figure, savefig, show)
 
 
+def _feature_rgb(features: Sequence[Tensor]) -> List[np.ndarray]:
+    values = [feature.detach().float().cpu().permute(1, 2, 0) for feature in features]
+    flat = torch.cat([value.reshape(-1, value.shape[-1]) for value in values])
+    if not torch.isfinite(flat).all():
+        raise ValueError("BEV features must be finite.")
+
+    centered = flat - flat.mean(0)
+    _, basis = torch.linalg.eigh(centered.T @ centered)
+    basis = basis[:, -min(3, basis.shape[1]):].flip(1)
+    # Fix eigenvector signs so identical inputs produce identical RGB colors.
+    signs = basis[basis.abs().argmax(0), torch.arange(basis.shape[1])].sign()
+    projected = centered @ (basis * signs)
+    low, high = torch.quantile(projected, torch.tensor([0.01, 0.99]), dim=0)
+    rgb = ((projected - low) / (high - low).clamp_min(1e-6)).clamp(0, 1)
+    if rgb.shape[1] < 3:
+        rgb = torch.cat([rgb, rgb.new_zeros(len(rgb), 3 - rgb.shape[1])], dim=1)
+
+    chunks = rgb.split([value.shape[0] * value.shape[1] for value in values])
+    return [chunk.reshape(*value.shape[:2], 3).numpy() for chunk, value in zip(chunks, values)]
+
+
+def plot_bev_features(
+    bev_features: Tensor,
+    bev_range: Tuple[float, ...] = (-51.2, -51.2, 51.2, 51.2),
+    *,
+    savefig: Optional[Union[str, Path]] = None,
+    show: bool = True
+) -> Optional[Figure]:
+    """
+    Display current BEV features as PCA colors, without semantic class meaning.
+
+    Parameters
+    ----------
+    bev_features : Tensor
+        Current ego feature map `[C, H, W]` for one sample.
+    bev_range : Tuple[float, ...]
+        Metric xmin, ymin, xmax, ymax boundaries.
+    savefig : str or Path, optional
+        Save a 300-DPI PNG before display.
+    show : bool
+        Show and close the figure; False returns it for composition.
+
+    Returns
+    -------
+    Figure or None
+        Square feature visualization. PCA is fitted to this sample, so colors
+        are not semantic classes and are not comparable across separate calls.
+    """
+    if bev_features.ndim != 3 or min(bev_features.shape) < 1:
+        raise ValueError("BEV features must have shape `[C, H, W]`.")
+
+    figure, axis = plt.subplots(figsize=(6, 6))
+    axis.imshow(
+        _feature_rgb([bev_features])[0],
+        origin='lower',
+        extent=(bev_range[0], bev_range[2], bev_range[1], bev_range[3])
+    )
+    axis.set(title="Current BEV features — PCA colors (not semantic classes)", xlabel="Ego x (m)", ylabel="Ego y (m)", aspect='equal')
+    figure.tight_layout()
+    return _finish_figure(figure, savefig, show)
+
+
 def plot_bev_alignment(
     previous_bev: Tensor,
     aligned_bev: Tensor,
@@ -116,22 +179,18 @@ def plot_bev_alignment(
     Returns
     -------
     Figure or None
-        Side-by-side channel-L2 magnitudes with shared color scale and metric
-        axes, returned when `show=False`. This is a feature diagnostic.
+        Side-by-side PCA colors with a shared basis and color scale. Colors
+        represent feature directions, not semantic classes.
     """
     if previous_bev.ndim != 3 or previous_bev.shape != aligned_bev.shape:
         raise ValueError("BEV features must have matching `[C, H, W]` shapes.")
 
-    values = [
-        tensor.detach().float().norm(dim=0).cpu().numpy()
-        for tensor in (previous_bev, aligned_bev)
-    ]
+    values = _feature_rgb([previous_bev, aligned_bev])
     figure, axes = plt.subplots(1, 2, figsize=(8, 4))
     extent = (bev_range[0], bev_range[2], bev_range[1], bev_range[3])
-    maximum = max(float(value.max()) for value in values)
     for axis, value, title in zip(axes, values, ('Previous ego', 'Aligned to current ego')):
-        axis.imshow(value, origin='lower', extent=extent, vmin=0, vmax=maximum)
-        axis.set_title(title)
+        axis.imshow(value, origin='lower', extent=extent)
+        axis.set_title(title + " | feature PCA")
         axis.set_xlabel('Ego x (m)')
         axis.set_ylabel('Ego y (m)')
 

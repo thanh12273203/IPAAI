@@ -4,7 +4,7 @@ from typing import Any, Callable
 from torch import Tensor
 
 
-def _move_batch(
+def move_batch(
     batch: Any,
     move_tensor: Callable[[Tensor], Tensor],
     move_nested: Callable[[Any], Any],

@@ -1,10 +1,11 @@
+import copy
 import json
+import math
 import random
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from datetime import datetime
 from functools import partial
 from pathlib import Path
-from textwrap import wrap
 from typing import Any, Dict, Iterator, Optional, Tuple, Union
 
 import numpy as np
@@ -15,12 +16,12 @@ import torch.distributed as dist
 from torch import nn
 from torch.utils.data import DataLoader, Dataset, Sampler, Subset
 
-from .temporal import temporal_detection_forward
+from .temporal import TemporalBEVState, temporal_detection_forward
 from .trainer import Trainer
 from ..configs import BEVFormerTrainConfig, DataConfig, LossConfig
 from ..loss import DetectionLoss
 from ..models import BEVFormer
-from ..utils.data import bevformer_collate_fn
+from ..utils.data import NuScenesDataset, bevformer_collate_fn
 from ..utils.metrics import NuScenesDetectionMetrics
 
 
@@ -50,6 +51,8 @@ def _dataset_identity(dataset: Dataset) -> Dict[str, Any]:
     result = {'type': type(dataset).__name__, 'length': len(dataset)}
     if hasattr(dataset, 'sample_tokens'):
         result['sample_tokens'] = list(dataset.sample_tokens)
+    if hasattr(dataset, 'filter_empty_boxes'):
+        result['filter_empty_boxes'] = dataset.filter_empty_boxes
     if hasattr(dataset, 'manifest'):
         result['manifest'] = asdict(dataset.manifest)
 
@@ -108,11 +111,30 @@ class BEVFormerTrainer(Trainer):
     ) -> None:
         self.train_config = config or BEVFormerTrainConfig()
         self.train_config.__post_init__()
+        scheduler = self.train_config.scheduler
+        if scheduler is not None and scheduler.get('name') == 'warmup_cosine_lr' and scheduler.get('kwargs', {}).get('total_steps') is None:
+            updates_per_epoch = math.ceil(math.ceil(len(train_dataset) / self.train_config.batch_size) / self.train_config.gradient_accumulation_steps)
+            total_steps = updates_per_epoch * self.train_config.num_epochs
+            if self.train_config.max_optimizer_steps is not None:
+                total_steps = min(total_steps, self.train_config.max_optimizer_steps)
+
+            self.train_config = replace(
+                self.train_config,
+                scheduler={**scheduler, 'kwargs': {**scheduler.get('kwargs', {}), 'total_steps': total_steps}}
+            )
+
         self.data_config = data_config
         self.loss_config = loss_config or LossConfig()
         model.config.validate_data_config(data_config)
         if dist.is_initialized() and dist.get_world_size() > 1:
             raise ValueError("BEVFormerTrainer currently supports one process; distributed validation/resume is not implemented.")
+        for dataset in (train_dataset, val_dataset, test_dataset):
+            while isinstance(dataset, Subset):
+                dataset = dataset.dataset
+
+            if isinstance(dataset, NuScenesDataset) and dataset.filter_empty_boxes != data_config.filter_empty_boxes:
+                raise ValueError("Dataset annotation filtering differs from the recorded data configuration.")
+
         if not len(train_dataset) or not len(val_dataset):
             raise ValueError("Training and validation datasets must be nonempty.")
         if self.train_config.start_epoch != 0:
@@ -178,14 +200,35 @@ class BEVFormerTrainer(Trainer):
         return DetectionLoss(self.loss_config, center_range=self.data_config.center_range)
 
     def _build_dataloader(self, dataset: Dataset, sampler: Optional[Sampler], shuffle: bool) -> DataLoader:
+        data_config = self.data_config
+        chronological = not shuffle and self.train_config.validation_mode == 'chronological'
+        if chronological:
+            base = dataset
+            indices = list(range(len(dataset)))
+            while isinstance(base, Subset):
+                indices = [base.indices[index] for index in indices]
+                base = base.dataset
+
+            if isinstance(base, NuScenesDataset):
+                base = copy.copy(base)
+                base.history_frames = 0
+                indices.sort(
+                    key=lambda index: (
+                        base.samples[base.sample_tokens[index]]['scene_token'],
+                        base.samples[base.sample_tokens[index]]['timestamp']
+                    )
+                )
+                dataset = Subset(base, indices)
+                data_config = replace(data_config, history_frames=0)
+
         return DataLoader(
             dataset=dataset,
-            batch_size=self.batch_size,
+            batch_size=1 if chronological else self.batch_size,
             sampler=sampler,
             shuffle=shuffle and self.train_config.shuffle_train and sampler is None,
             num_workers=self.num_workers,
             pin_memory=self.pin_memory,
-            collate_fn=partial(bevformer_collate_fn, config=self.data_config),
+            collate_fn=partial(bevformer_collate_fn, config=data_config),
             generator=torch.Generator().manual_seed(self.train_config.seed)
         )
 
@@ -268,11 +311,12 @@ class BEVFormerTrainer(Trainer):
         totals = {}
         count = 0
         predictions = {}
+        state = TemporalBEVState() if self.train_config.validation_mode == 'chronological' else None
         try:
             for raw_batch in loader:
                 batch = self._move_batch_to_device(raw_batch)
                 with self._autocast(validation=True):
-                    output = temporal_detection_forward(self.model, batch)
+                    output = state.forward(self.model, batch) if state is not None else temporal_detection_forward(self.model, batch)
                     losses = self.criterion(output, batch['targets'])
 
                 decoded = self.model_module.detection_head.decode(output)
@@ -284,6 +328,8 @@ class BEVFormerTrainer(Trainer):
                     figure = plot_detection_comparison(
                         batch['targets'][0]['boxes'],
                         decoded[0]['boxes'],
+                        target_labels=batch['targets'][0]['labels'],
+                        predicted_labels=decoded[0]['labels'],
                         bev_range=self.model_module.config.bev_range,
                         savefig=Path(self.outputs_dir) / self.run_name / f'{stage}_bev.png',
                         show=False
@@ -304,6 +350,7 @@ class BEVFormerTrainer(Trainer):
             return {
                 'losses': {name: value / count for name, value in totals.items()},
                 'metrics': metric.compute(),
+                'temporal_protocol': self.train_config.validation_mode,
                 'predictions': predictions
             }
         finally:
@@ -329,20 +376,24 @@ class BEVFormerTrainer(Trainer):
         return self._evaluate_loader(self.test_loader, stage='test')
 
     def _print_metrics(self, metrics: Dict[str, Any]) -> None:
-        hidden = {
-            'sample_tokens', 'updated', 'gradient_norm', 'scale',
-            'peak_allocated_mib', 'peak_reserved_mib'
-        }
-        fields = []
-        for name, value in metrics.items():
-            if name in hidden:
+        validation = 'val_loss' in metrics
+        fields = ["Val" if validation else "Train"]
+        selected = (
+            ('step', 'step'), ('val_loss', 'loss'), ('val_loss_cls', 'cls'),
+            ('val_loss_bbox', 'box'), ('val_mAP', 'mAP'), ('val_mATE', 'mATE')
+        ) if validation else (
+            ('optimizer_step', 'step'), ('learning_rate', 'lr'),
+            ('loss', 'loss'), ('loss_cls', 'cls'), ('loss_bbox', 'box')
+        )
+        for name, label in selected:
+            if name not in metrics:
                 continue
 
+            value = metrics[name]
             formatted = f"{value:.4g}" if isinstance(value, float) else str(value)
-            fields.append(f"{name}={formatted}")
+            fields.append(f"{label}={formatted}")
 
-        for line in wrap(" | ".join(fields), width=100, break_long_words=False, break_on_hyphens=False):
-            tqdm.write(line)
+        tqdm.write(" | ".join(fields))
 
     def _validate(self) -> bool:
         result = self._run_validation_loop()
@@ -449,6 +500,7 @@ class BEVFormerTrainer(Trainer):
                         continue
 
                     window_size = self._window_count
+                    learning_rate = self.optimizer.param_groups[0]['lr']
                     updated, norm = self._update()
                     if epoch_end:
                         self._step_scheduler('epoch')
@@ -459,7 +511,7 @@ class BEVFormerTrainer(Trainer):
                         'sample_tokens': window_tokens,
                         'updated': updated,
                         'gradient_norm': norm,
-                        'learning_rate': self.optimizer.param_groups[0]['lr'],
+                        'learning_rate': learning_rate,
                         'scale': self.scaler.get_scale(),
                         **{name: value / window_size for name, value in window_losses.items()},
                         **self._memory()
@@ -550,6 +602,7 @@ class BEVFormerTrainer(Trainer):
             'contract': self._contract,
             'run_name': self.run_name,
             'model_state_dict': self.model_module.state_dict(),
+            'backbone_initialization': self.model_module.image_encoder.backbone.initialization,
             'optimizer_state_dict': self.optimizer.state_dict(),
             'scheduler_state_dict': None if self.scheduler is None else self.scheduler.state_dict(),
             'scaler': self.scaler.state_dict(),
@@ -595,6 +648,9 @@ class BEVFormerTrainer(Trainer):
                 raise ValueError(f"Checkpoint training option `{name}` differs from this trainer.")
 
         self.model_module.load_state_dict(state['model_state_dict'])
+        if 'backbone_initialization' in state:
+            self.model_module.image_encoder.backbone.initialization = state['backbone_initialization']
+
         self.optimizer.load_state_dict(state['optimizer_state_dict'])
         if self.scheduler is not None:
             self.scheduler.load_state_dict(state['scheduler_state_dict'])

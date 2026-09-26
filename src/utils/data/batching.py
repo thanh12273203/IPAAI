@@ -8,7 +8,7 @@ from torch.utils.data import DataLoader
 from .nuscenes_dataset import CAMERA_CHANNELS, NuScenesDataset
 from .targets import prepare_detection_targets
 from .transforms import ImagePreprocessor
-from ..batch import _move_batch
+from ..batch import move_batch
 from ..geometry.frames import camera_from_reference_ego, pose_to_matrix, relative_transform
 from ...configs.data_config import DataConfig
 
@@ -129,7 +129,7 @@ def move_batch_to_device(batch: Any, device: Union[str, torch.device]) -> Any:
     Any
         Matching nested structure with tensors on the destination device.
     """
-    return _move_batch(
+    return move_batch(
         batch,
         lambda tensor: tensor.to(device=device, non_blocking=True),
         lambda value: move_batch_to_device(value, device),
@@ -159,7 +159,8 @@ def build_nuscenes_dataloader(config: DataConfig, split: str = 'train') -> DataL
         manifest=config.manifest_path,
         split=split,
         history_frames=config.history_frames,
-        image_transform=ImagePreprocessor(config.image_size, config.mean, config.std)
+        image_transform=ImagePreprocessor(config.image_size, config.mean, config.std),
+        filter_empty_boxes=config.filter_empty_boxes
     )
     return DataLoader(
         dataset=dataset,

@@ -21,8 +21,7 @@ from torch.utils.data import (
 )
 
 from src.configs import BEVFormerTrainConfig, DataConfig, LossConfig, ModelConfig, TrainConfig
-from src.engine import BEVFormerTrainer, Trainer
-from src.engine.overfit import run_overfit, select_overfit_samples
+from src.engine import BEVFormerTrainer, Trainer, run_overfit, select_overfit_samples
 from src.engine.temporal import temporal_detection_forward
 from src.loss import DetectionLoss
 from src.models import BEVFormer
@@ -537,6 +536,7 @@ class AnalyticTrainer(BEVFormerTrainer):
 def _bevformer_config(path: Path, **kwargs: Any) -> BEVFormerTrainConfig:
     return BEVFormerTrainConfig(
         logging_dir=str(path),
+        validation_mode='window',
         precision='fp32',
         optimizer={'name': 'sgd', 'kwargs': {'lr': 0.1}},
         progress_bar=False,
@@ -900,10 +900,35 @@ def test_progress_and_console_keep_full_disk_diagnostics(tmp_path: Path, monkeyp
     console = capsys.readouterr().out
     hidden = ('sample_tokens', 'updated', 'gradient_norm', 'scale', 'peak_allocated_mib', 'peak_reserved_mib')
     assert all(name not in console for name in hidden)
-    assert 'optimizer_step=2' in console and 'loss=' in console
+    assert 'Train | step=2' in console and 'loss=' in console
     assert all(len(line) <= 100 for line in console.splitlines())
     records = [json.loads(line) for line in (trainer.run_dir / 'updates.jsonl').read_text().splitlines()]
     assert all(name in records[-1] for name in hidden)
+
+    trainer._print_metrics({
+        'optimizer_step': 100,
+        'learning_rate': 0.0001,
+        'loss': 19.84,
+        'loss_cls': 1.023,
+        'loss_bbox': 2.214,
+        'loss_cls_aux_0': 1.075,
+        'loss_bbox_aux_0': 2.244
+    })
+    trainer._print_metrics({
+        'step': 451,
+        'val_loss': 17.5,
+        'val_loss_cls': 0.9,
+        'val_loss_bbox': 1.8,
+        'val_mAP': 0.02,
+        'val_mATE': 1.1,
+        'val_loss_cls_aux_0': 1.0,
+        'train_loss': 19.0
+    })
+    lines = capsys.readouterr().out.splitlines()
+    assert lines == [
+        'Train | step=100 | lr=0.0001 | loss=19.84 | cls=1.023 | box=2.214',
+        'Val | step=451 | loss=17.5 | cls=0.9 | box=1.8 | mAP=0.02 | mATE=1.1'
+    ]
 
 
 @pytest.mark.parametrize('interrupt_forward', [1, 5])
@@ -998,3 +1023,138 @@ def test_seed_repeats_sequences_and_separates_strict_determinism() -> None:
         torch.backends.cudnn.benchmark = benchmark
 
 
+
+
+def test_warmup_cosine_group_ratios_floor_and_resume(tmp_path: Path) -> None:
+    from src.optim.schedulers import WarmupCosineLR
+    from src.optim import OPTIM_REGISTRY
+    from src.utils.get_config import get_optim_from_config
+
+    model = nn.Sequential(nn.Linear(2, 2), nn.Linear(2, 1))
+    optimizer = get_optim_from_config(
+        {'name': 'sgd', 'kwargs': {'lr': 0.1}, 'paramwise_lr': {'0': 0.1}},
+        OPTIM_REGISTRY,
+        model
+    )
+    scheduler = WarmupCosineLR(optimizer, total_steps=6, warmup_steps=2, warmup_start_factor=0.5, min_lr_ratio=0.1)
+    trace = []
+    for _ in range(9):
+        trace.append(scheduler.get_last_lr())
+        optimizer.step()
+        scheduler.step()
+
+    assert trace[0] == pytest.approx([0.05, 0.005])
+    assert trace[2] == pytest.approx([0.1, 0.01])
+    assert trace[4] == pytest.approx([0.055, 0.0055])
+    assert trace[6] == pytest.approx([0.01, 0.001])
+    assert trace[8] == pytest.approx(trace[6])
+    options = {
+        'num_epochs': 2,
+        'scheduler_interval': 'optimizer_step',
+        'scheduler': {'name': 'warmup_cosine_lr', 'kwargs': {'total_steps': 6, 'warmup_steps': 2}}
+    }
+    reference = _trainer(tmp_path / 'reference', **options)
+    reference.train()
+    interrupted = _trainer(tmp_path / 'interrupted', max_optimizer_steps=2, **options)
+    interrupted.train()
+    resumed = _trainer(tmp_path / 'resumed', **options)
+    resumed.load_checkpoint(interrupted.checkpoint_path)
+    resumed.train()
+    torch.testing.assert_close(resumed.model_module.weight, reference.model_module.weight)
+    assert resumed.scheduler.state_dict() == reference.scheduler.state_dict()
+    assert resumed.optimizer.param_groups[0]['lr'] == reference.optimizer.param_groups[0]['lr']
+
+
+def test_chronological_validation_keeps_state_and_resets(tmp_path: Path) -> None:
+    class ChronologicalSamples(TemporalSamples):
+        def __getitem__(self, index: int) -> Dict[str, Any]:
+            sample = super().__getitem__(index)
+            sample['timestamps'] = torch.tensor([index, index + 1])
+            sample['scene_token'] = 'first' if index < 2 else 'second'
+            sample['previous_sample_token'] = str(index - 1) if index == 1 else ''
+            return sample
+
+    class RecurrentDetector(ScalarDetector):
+        def __init__(self) -> None:
+            super().__init__()
+            self.contexts = []
+
+        def forward(self, images: Tensor, previous_bev: Optional[Tensor] = None, **kwargs: Any) -> Any:
+            self.contexts.append(None if previous_bev is None else previous_bev.clone())
+            value = images[:, 0, 0, 0, 0] * self.weight
+            if previous_bev is not None:
+                value = value + previous_bev
+
+            return {'value': value}, value
+
+    dataset = ChronologicalSamples()
+    trainer = AnalyticTrainer(
+        RecurrentDetector(),
+        dataset,
+        dataset,
+        DataConfig(history_frames=1, image_size=(32, 32)),
+        config=replace(_bevformer_config(tmp_path, batch_size=2), validation_mode='chronological'),
+        device='cpu'
+    )
+    first = trainer._evaluate_loader(trainer.val_loader)
+    assert trainer.val_loader.batch_size == 1
+    assert first['temporal_protocol'] == 'chronological'
+    assert first['losses']['loss'] == pytest.approx((1 + 4 + 1) / 3)
+    contexts = trainer.model_module.contexts
+    assert contexts[0] is None and contexts[2] is None
+    assert contexts[1].item() == 1
+    trainer.model_module.contexts.clear()
+    second = trainer._evaluate_loader(trainer.val_loader)
+    assert first['losses'] == second['losses']
+    assert trainer.model_module.contexts[0] is None
+
+
+def test_stream_rejects_reordering_and_resets_sample_gaps() -> None:
+    from src.engine.temporal import TemporalBEVState
+    from src.utils.data import bevformer_collate_fn
+
+    state = TemporalBEVState()
+    model = ScalarDetector().eval()
+    samples = TemporalSamples()
+    config = DataConfig(history_frames=1, image_size=(32, 32))
+    batch = bevformer_collate_fn([samples[0]], config)
+    batch['timestamps'] = torch.tensor([[0, 1]])
+    state.forward(model, batch)
+    with pytest.raises(ValueError, match='increase strictly'):
+        state.forward(model, batch)
+
+    batch['timestamps'] = torch.tensor([[1, 2]])
+    batch['previous_sample_token'] = ['missing']
+    captured = []
+    handle = model.register_forward_pre_hook(lambda module, args, kwargs: captured.append(kwargs['previous_bev']), with_kwargs=True)
+    state.forward(model, batch)
+    handle.remove()
+    assert captured == [None]
+    batch['scene_tokens'] = ['second-scene']
+    state.forward(model, batch)
+    batch['scene_tokens'] = ['test-scene']
+    with pytest.raises(ValueError, match='revisit'):
+        state.forward(model, batch)
+
+
+def test_warmup_horizon_resolution_and_skipped_update(tmp_path: Path) -> None:
+    from unittest.mock import Mock
+
+    trainer = _trainer(
+        tmp_path,
+        num_epochs=3,
+        gradient_accumulation_steps=2,
+        scheduler={'name': 'warmup_cosine_lr', 'kwargs': {'warmup_steps': 2}},
+        scheduler_interval='optimizer_step'
+    )
+    assert trainer.scheduler.total_steps == 6
+    assert trainer._contract['train']['scheduler']['kwargs']['total_steps'] == 6
+    before = trainer.scheduler.state_dict().copy()
+    trainer.model_module.weight.grad = torch.tensor(float('inf'))
+    trainer._window_count = 1
+    trainer.scaler = Mock()
+    trainer.scaler.is_enabled.return_value = True
+    updated, norm = trainer._update()
+    assert not updated and norm is None
+    assert trainer.optimizer_step == 0 and trainer.skipped_updates == 1
+    assert trainer.scheduler.state_dict() == before

@@ -6,7 +6,7 @@ from torch import Tensor, nn
 
 from .deformable_attention import MultiScaleDeformableAttention
 from ..configs import ModelConfig
-from ..utils.data.targets import decode_boxes
+from ..utils.data import decode_boxes
 
 
 class DetectionHead(nn.Module):
@@ -61,20 +61,32 @@ class DetectionHead(nn.Module):
                     nn.Dropout(self.config.decoder_dropout),
                     nn.Linear(self.config.decoder_ffn_dim, channels)
                 ),
-                'classification': nn.Linear(channels, 10),
-                'regression': nn.Sequential(nn.Linear(channels, channels), nn.ReLU(), nn.Linear(channels, 8))
+                'classification': self._prediction_branch(channels, 10, normalize=True),
+                'regression': self._prediction_branch(channels, 8, normalize=False)
             })
             for _ in range(self.config.num_decoder_layers)
         ])
-        nn.init.normal_(self.object_queries.weight, std=0.02)
+        nn.init.normal_(self.object_queries.weight, std=self.config.query_init_std)
         nn.init.xavier_uniform_(self.reference_points.weight)
         nn.init.zeros_(self.reference_points.bias)
         for layer in self.layers:
-            nn.init.constant_(layer['classification'].bias, math.log(0.01 / 0.99))
+            nn.init.constant_(layer['classification'][-1].bias, math.log(0.01 / 0.99))
             nn.init.zeros_(layer['regression'][-1].weight)
             nn.init.zeros_(layer['regression'][-1].bias)
             with torch.no_grad():
                 layer['regression'][-1].bias[7] = 1
+
+    def _prediction_branch(self, channels: int, outputs: int, normalize: bool) -> nn.Sequential:
+        layers = []
+        for _ in range(self.config.head_hidden_layers):
+            layers.append(nn.Linear(channels, channels))
+            if normalize:
+                layers.append(nn.LayerNorm(channels))
+
+            layers.append(nn.ReLU())
+
+        layers.append(nn.Linear(channels, outputs))
+        return nn.Sequential(*layers)
 
     def forward(self, bev: Tensor) -> Dict[str, Tensor]:
         """

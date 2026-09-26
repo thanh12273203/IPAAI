@@ -8,7 +8,7 @@ import torch
 from torch import Tensor
 
 from ._figure import _finish_figure
-from .boxes import plot_camera_boxes
+from .boxes import _box_colors, plot_camera_boxes
 from ..data.nuscenes_dataset import CAMERA_CHANNELS
 from ..geometry.boxes import BOX_EDGES, box_corners
 from ...configs.data_config import DataConfig
@@ -183,6 +183,7 @@ def plot_model_batch(
     camera_figure = plot_camera_boxes(
         images=_display_rgb(images[-1], config),
         boxes=target['boxes'].detach().cpu(),
+        labels=target['labels'].detach().cpu(),
         camera_from_ego=batch['camera_from_ego'][sample_index, -1].detach().cpu(),
         intrinsics=batch['camera_intrinsics'][sample_index, -1].detach().cpu(),
         rotations=target['rotations_ego'].detach().cpu(),
@@ -193,9 +194,10 @@ def plot_model_batch(
 
     summary, (bev_axis, text_axis) = plt.subplots(1, 2, figsize=(12, 6), layout='constrained')
     corners = box_corners(target['boxes'], target['rotations_ego']).detach().cpu()
-    for points in corners:
+    colors = _box_colors(target['labels'], len(corners), 'tab:blue')
+    for points, color in zip(corners, colors):
         for first, second in BOX_EDGES:
-            bev_axis.plot(points[[first, second], 0], points[[first, second], 1], color='tab:blue')
+            bev_axis.plot(points[[first, second], 0], points[[first, second], 1], color=color)
 
     bev_axis.scatter([0], [0], color='black', marker='^', label='Ego origin')
     bounds = config.center_range

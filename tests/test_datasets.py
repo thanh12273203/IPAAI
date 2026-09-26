@@ -16,7 +16,7 @@ import torch
 from torch.utils.data import Dataset
 
 from src.configs import DataConfig
-from src.engine.overfit import select_overfit_samples, select_overfit_scene
+from src.engine import select_overfit_samples, select_overfit_scene
 from src.utils.data import (
     CAMERA_CHANNELS,
     DETECTION_CLASSES,
@@ -32,11 +32,11 @@ from src.utils.data import (
     load_scene_split_manifest,
     move_batch_to_device,
     prepare_detection_targets,
+    resize_intrinsics,
     resolve_official_train_scenes,
     save_scene_split_manifest,
     validate_scene_split_manifest
 )
-from src.utils.data.transforms import ImagePreprocessor, resize_intrinsics
 from src.utils.geometry import pose_to_matrix
 
 
@@ -302,6 +302,8 @@ def dataset_files(tmp_path: Path) -> Tuple[Path, SceneSplitManifest, Dict[str, L
                 'token': f"ann-{instance['token']}",
                 'sample_token': 'scene-0-3',
                 'instance_token': instance['token'],
+                'num_lidar_pts': 1,
+                'num_radar_pts': 0,
                 'translation': [100, 200, 3],
                 'size': [2, 4, 1.5],
                 'rotation': [1, 0, 0, 0]
@@ -821,3 +823,136 @@ def test_scene_selection_rejects_incomplete_or_unordered_chains(fault: str) -> N
 def test_scene_selection_rejects_unknown_scene() -> None:
     with pytest.raises(ValueError):
         select_overfit_scene(SceneSamples(), 'missing')
+
+
+def test_sensor_point_filter_preserves_radar_only_and_empty_frames(dataset_files: Tuple) -> None:
+    root, manifest, tables = dataset_files
+    annotation = tables['sample_annotation'][0]
+    annotation['num_lidar_pts'] = 0
+    annotation['num_radar_pts'] = 0
+    _write_tables(root, tables)
+    filtered = NuScenesDataset(root, manifest)
+    assert filtered[3]['targets']['labels'].numel() == 0
+    unfiltered = NuScenesDataset(root, manifest, filter_empty_boxes=False)
+    assert len(unfiltered[3]['targets']['labels']) == 1
+    annotation['num_radar_pts'] = 1
+    _write_tables(root, tables)
+    radar_only = NuScenesDataset(root, manifest)
+    assert len(radar_only[3]['targets']['labels']) == 1
+    del annotation['num_radar_pts']
+    _write_tables(root, tables)
+    with pytest.raises(ValueError, match='sensor-point counts'):
+        NuScenesDataset(root, manifest)[3]
+
+
+# Dataset acquisition
+
+def test_nuscenes_archive_extraction_and_path_safety(tmp_path: Path) -> None:
+    import io
+    import tarfile
+
+    from src.utils.data.nuscenes_download import extract_nuscenes_archive
+
+    archive = tmp_path / 'data.tgz'
+    root = tmp_path / 'dataset'
+    with tarfile.open(archive, 'w:gz') as stream:
+        for name in ('./samples/CAM_FRONT/frame.jpg', 'maps/map.png', 'v1.0-trainval/scene.json', 'LICENSE', 'sweeps/CAM_FRONT/frame.jpg'):
+            info = tarfile.TarInfo(name)
+            info.size = 4
+            stream.addfile(info, io.BytesIO(b'data'))
+
+    assert extract_nuscenes_archive(archive, root) == 4
+    assert not (root / 'sweeps').exists()
+    image = root / 'samples/CAM_FRONT/frame.jpg'
+    modified = image.stat().st_mtime_ns
+    assert extract_nuscenes_archive(archive, root) == 4
+    assert image.stat().st_mtime_ns == modified
+    image.write_bytes(b'')
+    extract_nuscenes_archive(archive, root)
+    assert image.read_bytes() == b'data'
+    for name in ('../escape', '/absolute', 'samples/../../escape'):
+        with tarfile.open(archive, 'w:gz') as stream:
+            info = tarfile.TarInfo(name)
+            info.size = 4
+            stream.addfile(info, io.BytesIO(b'data'))
+
+        with pytest.raises(ValueError, match='unsafe'):
+            extract_nuscenes_archive(archive, root)
+
+    with tarfile.open(archive, 'w:gz') as stream:
+        info = tarfile.TarInfo('samples/link')
+        info.type = tarfile.SYMTYPE
+        info.linkname = '/tmp'
+        stream.addfile(info)
+
+    with pytest.raises(ValueError, match='links'):
+        extract_nuscenes_archive(archive, root)
+
+
+def test_nuscenes_download_resume_and_cache(tmp_path: Path, monkeypatch: Any) -> None:
+    import io
+    import tarfile
+
+    from src.utils.data import nuscenes_download as module
+
+    source = tmp_path / 'source.tgz'
+    with tarfile.open(source, 'w:gz') as stream:
+        info = tarfile.TarInfo('v1.0-trainval/scene.json')
+        info.size = 2
+        stream.addfile(info, io.BytesIO(b'[]'))
+
+    urls = tmp_path / 'urls.txt'
+    urls.write_text('https://example.com/v1.0-trainval_meta.tgz?signature=private\n')
+    cache = tmp_path / 'cache'
+    cache.mkdir()
+    partial = cache / 'v1.0-trainval_meta.tgz.part'
+    partial.write_bytes(source.read_bytes()[:10])
+    calls = []
+
+    def download(command: List[str], **kwargs: Any) -> SimpleNamespace:
+        calls.append(command)
+        assert '--continue-at' in command
+        assert 'private' not in ' '.join(command)
+        assert 'signature=private' in kwargs['input']
+        assert partial.stat().st_size == 10
+        partial.write_bytes(source.read_bytes())
+        return SimpleNamespace(returncode=0)
+
+    monkeypatch.setattr(module.shutil, 'which', lambda name: '/usr/bin/curl')
+    monkeypatch.setattr(module.subprocess, 'run', download)
+    module.download_nuscenes_archives(urls, tmp_path / 'dataset', cache)
+    module.download_nuscenes_archives(urls, tmp_path / 'dataset', cache, remove_archives=True)
+    assert len(calls) == 1
+    assert not (cache / 'v1.0-trainval_meta.tgz').exists()
+    assert not partial.exists()
+    assert (tmp_path / 'dataset/v1.0-trainval/scene.json').read_text() == '[]'
+    monkeypatch.setattr(module.subprocess, 'run', lambda *args, **kwargs: SimpleNamespace(returncode=22))
+    with pytest.raises(RuntimeError, match='Refresh expired links'):
+        module.download_nuscenes_archives(urls, tmp_path / 'dataset', cache)
+
+
+def test_nuscenes_installation_verifies_keyframes_without_sweeps(dataset_files: Tuple) -> None:
+    from src.utils.data.nuscenes_download import verify_nuscenes_download
+
+    root, manifest, tables = dataset_files
+    for name in ('attribute', 'log', 'map', 'visibility'):
+        (root / 'v1.0-trainval' / f'{name}.json').write_text('[]')
+
+    for record in tables['sample_data']:
+        if not record['is_key_frame']:
+            continue
+
+        original = root / record['filename']
+        channel = record['calibrated_sensor_token'].removeprefix('cal-')
+        destination = root / 'samples' / channel / original.name
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        original.rename(destination)
+        record['filename'] = str(destination.relative_to(root))
+
+    _write_tables(root, tables)
+    counts = verify_nuscenes_download(root)
+    assert counts == {'samples': 8, 'required_sensor_files': 56}
+    record = next(record for record in tables['sample_data'] if record['is_key_frame'])
+    (root / record['filename']).write_bytes(b'')
+    with pytest.raises(FileNotFoundError, match='empty keyframe'):
+        verify_nuscenes_download(root)

@@ -5,7 +5,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, Iterator, List, Tuple
 
 import pytest
-from torchvision.models import resnet18
+from torchvision.models import resnet18, resnet50
 
 import torch
 from torch import Tensor
@@ -19,6 +19,7 @@ from src.models import (
     ImageEncoder,
     MultiScaleDeformableAttention,
     ResNet18,
+    ResNet50,
     SpatialCrossAttention,
     TemporalSelfAttention,
     multi_scale_deformable_sample
@@ -35,12 +36,15 @@ def limited_threads() -> Iterator[None]:
     torch.set_num_threads(previous)
 
 
-def test_local_resnet_matches_independent_torchvision(tmp_path: Path) -> None:
+@pytest.mark.parametrize('architecture', ['resnet18', 'resnet50'])
+def test_local_resnet_matches_independent_torchvision(tmp_path: Path, architecture: str) -> None:
     torch.manual_seed(3)
-    oracle = resnet18(weights=None).eval()
-    checkpoint = tmp_path / 'resnet18.pth'
+    reference = resnet18 if architecture == 'resnet18' else resnet50
+    backbone = ResNet18 if architecture == 'resnet18' else ResNet50
+    oracle = reference(weights=None).eval()
+    checkpoint = tmp_path / f'{architecture}.pth'
     torch.save(oracle.state_dict(), checkpoint)
-    local = ResNet18(str(checkpoint)).eval()
+    local = backbone(str(checkpoint)).eval()
     images = torch.randn(2, 3, 65, 97)
     with torch.no_grad():
         features = oracle.maxpool(oracle.relu(oracle.bn1(oracle.conv1(images))))
@@ -54,7 +58,7 @@ def test_local_resnet_matches_independent_torchvision(tmp_path: Path) -> None:
     assert len(local.initialization['sha256']) == 64
     torch.save({'unexpected': torch.zeros(1)}, checkpoint)
     with pytest.raises(RuntimeError):
-        ResNet18(str(checkpoint))
+        backbone(str(checkpoint))
 
 
 @pytest.mark.parametrize('model_dim', [128])
@@ -605,7 +609,7 @@ def test_decoder_shapes_refinement_and_gradients() -> None:
     assert bev.grad is not None and torch.isfinite(bev.grad).all() and bev.grad.abs().sum() > 0
     for layer in head.layers:
         assert layer['regression'][-1].weight.grad.abs().sum() > 0
-        assert layer['classification'].weight.grad.abs().sum() > 0
+        assert layer['classification'][-1].weight.grad.abs().sum() > 0
         assert layer['cross_attention'].value_proj.weight.grad.abs().sum() > 0
 
     with torch.no_grad():
@@ -812,3 +816,48 @@ def test_loaded_config_runs_validation(tmp_path: Path) -> None:
 def test_model_config_rejects_invalid_contract(settings: Dict[str, Any]) -> None:
     with pytest.raises(ValueError):
         ModelConfig(**settings)
+
+
+def test_resnet50_fpn_and_deeper_detector_backward() -> None:
+    config = ModelConfig(
+        backbone='resnet50',
+        freeze_batch_norm=True,
+        model_dim=256,
+        bev_shape=(4, 4),
+        num_encoder_layers=3,
+        num_decoder_layers=6,
+        num_object_queries=12
+    )
+    model = BEVFormer(config).train()
+    images = torch.randn(1, 6, 3, 32, 48)
+    cameras = torch.eye(4).repeat(1, 6, 1, 1)
+    cameras[:, :, 2, 3] = 20
+    intrinsics = torch.tensor([[10., 0., 24.], [0., 10., 16.], [0., 0., 1.]]).repeat(1, 6, 1, 1)
+    output, _ = model(images, cameras, intrinsics)
+    output['class_logits'].square().mean().backward()
+    assert output['all_class_logits'].shape == (6, 1, 12, 10)
+    assert model.image_encoder.backbone.conv1.weight.grad.abs().sum() > 0
+    assert model.image_encoder.fpn.lateral4.in_channels == 1024
+    assert model.image_encoder.fpn.lateral5.in_channels == 2048
+    assert model.image_encoder.backbone.bn1.num_batches_tracked == 0
+
+
+def test_object_references_cover_bev_at_initialization() -> None:
+    torch.manual_seed(42)
+    head = DetectionHead(ModelConfig())
+    position = head.object_queries.weight[:, :128]
+    references = head.reference_points(position).sigmoid()
+    assert (references[:, :2].std(0) > 0.15).all()
+    assert (references[:, :2].amin(0) < 0.1).all()
+    assert (references[:, :2].amax(0) > 0.9).all()
+
+
+def test_full_checkpoint_construction_needs_no_external_weights(monkeypatch: pytest.MonkeyPatch) -> None:
+    def unexpected_download(*args: Any, **kwargs: Any) -> None:
+        raise AssertionError("A full checkpoint restore must not download backbone weights.")
+
+    monkeypatch.setattr(torch.hub, 'load_state_dict_from_url', unexpected_download)
+    config = ModelConfig(backbone='resnet50', backbone_weights='IMAGENET1K_V1')
+    model = BEVFormer(config, initialize_backbone=False)
+    assert model.config == config
+    assert model.image_encoder.backbone.initialization['source'] == 'scratch'

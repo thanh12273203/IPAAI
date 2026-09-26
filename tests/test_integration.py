@@ -618,3 +618,43 @@ def test_real_complete_scene_selection(real_dataset: NuScenesDataset) -> None:
     assert len({sample['scene_token'] for sample in selected}) == 1
     timestamps = [sample['timestamps'][-1].item() for sample in selected]
     assert timestamps == sorted(set(timestamps))
+
+
+def test_real_pretrained_resnet50_temporal_backward(real_dataset: NuScenesDataset) -> None:
+    from copy import copy
+
+    from src.configs import DataConfig, ModelConfig
+    from src.engine import temporal_detection_forward
+    from src.loss import DetectionLoss
+    from src.models import BEVFormer
+    from src.utils.data import bevformer_collate_fn
+
+    weights = Path('logs/pretrained/resnet50-0676ba61.pth')
+    if not weights.is_file():
+        pytest.skip("Explicitly cached ResNet50 weights are unavailable; tests never download weights.")
+
+    dataset = copy(real_dataset)
+    dataset.image_transform = ImagePreprocessor((64, 112))
+    config = ModelConfig(
+        backbone='resnet50',
+        backbone_weights='IMAGENET1K_V1',
+        freeze_batch_norm=True,
+        model_dim=256,
+        bev_shape=(8, 8),
+        num_encoder_layers=3,
+        num_decoder_layers=6
+    )
+    model = BEVFormer(config).train()
+    data_config = DataConfig(image_size=(64, 112))
+    batch = bevformer_collate_fn([dataset[3]], data_config)
+    output = temporal_detection_forward(model, batch)
+    loss = DetectionLoss(center_range=data_config.center_range)(output, batch['targets'])['loss']
+    loss.backward()
+    assert torch.isfinite(loss)
+    assert model.image_encoder.backbone.initialization['sha256'].startswith('0676ba61')
+    for component in (model.image_encoder.backbone, model.image_encoder.fpn, model.bev_encoder, model.detection_head):
+        gradients = [parameter.grad for parameter in component.parameters() if parameter.grad is not None]
+        assert gradients and all(torch.isfinite(gradient).all() for gradient in gradients)
+        assert any(gradient.abs().sum() > 0 for gradient in gradients)
+
+    assert model.image_encoder.backbone.bn1.num_batches_tracked.item() == 0

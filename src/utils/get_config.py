@@ -1,4 +1,5 @@
 import inspect
+import math
 from dataclasses import fields
 from pathlib import Path
 from typing import Any, Dict, List
@@ -46,7 +47,36 @@ def get_optim_from_config(
     if ('betas' in valid_args and isinstance(valid_args['betas'], (list, tuple))):
         valid_args['betas'] = tuple(valid_args['betas'])
 
-    return optimizer(model.parameters(), **valid_args)
+    multipliers = optim_config.get('paramwise_lr', {})
+    if not multipliers:
+        return optimizer(model.parameters(), **valid_args)
+
+    if 'lr' not in valid_args or any(not isinstance(prefix, str) or not prefix for prefix in multipliers):
+        raise ValueError("Parameter-group LR rules require nonempty prefixes and an explicit base LR.")
+    if any(not math.isfinite(value) or value <= 0 for value in multipliers.values()):
+        raise ValueError("Parameter-group LR multipliers must be finite and positive.")
+
+    groups = {prefix: [] for prefix in multipliers}
+    default = []
+    for parameter_name, parameter in model.named_parameters():
+        if parameter_name.startswith('module.'):
+            parameter_name = parameter_name[len('module.'):]
+
+        matching = [prefix for prefix in multipliers if parameter_name == prefix or parameter_name.startswith(prefix + '.')]
+        if len(matching) > 1:
+            raise ValueError("Parameter-group LR rules overlap.")
+
+        (groups[matching[0]] if matching else default).append(parameter)
+
+    if any(not parameters for parameters in groups.values()):
+        raise ValueError("A parameter-group LR prefix matched no parameters.")
+
+    parameters = [{'params': default, 'lr': valid_args['lr']}] if default else []
+    parameters.extend([
+        {'params': group, 'lr': valid_args['lr'] * multipliers[prefix]}
+        for prefix, group in groups.items()
+    ])
+    return optimizer(parameters, **valid_args)
 
 
 def get_optim_wrapper_from_config(
