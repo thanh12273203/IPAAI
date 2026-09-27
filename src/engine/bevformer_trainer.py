@@ -1,12 +1,14 @@
 import copy
 import json
 import math
+import os
+from contextlib import nullcontext
 import random
 from dataclasses import asdict, replace
 from datetime import datetime
 from functools import partial
 from pathlib import Path
-from typing import Any, Dict, Iterator, Optional, Tuple, Union
+from typing import Any, Callable, Dict, Iterator, Optional, Tuple, Union
 
 import numpy as np
 from tqdm.auto import tqdm
@@ -15,6 +17,7 @@ import torch
 import torch.distributed as dist
 from torch import nn
 from torch.utils.data import DataLoader, Dataset, Sampler, Subset
+from torch.utils.data.distributed import DistributedSampler
 
 from .temporal import TemporalBEVState, temporal_detection_forward
 from .trainer import Trainer
@@ -31,7 +34,7 @@ def _rng_state() -> Dict[str, Any]:
         'python': random.getstate(),
         'numpy': (numpy_state[0], numpy_state[1].tolist(), *numpy_state[2:]),
         'torch': torch.get_rng_state(),
-        'cuda': torch.cuda.get_rng_state_all() if torch.cuda.is_available() else None
+        'cuda': torch.cuda.get_rng_state() if torch.cuda.is_available() else None
     }
 
 
@@ -40,7 +43,9 @@ def _restore_rng(state: Dict[str, Any]) -> None:
     numpy_state = state['numpy']
     np.random.set_state((numpy_state[0], np.asarray(numpy_state[1], dtype=np.uint32), *numpy_state[2:]))
     torch.set_rng_state(state['torch'].cpu())
-    if state['cuda'] is not None:
+    if isinstance(state['cuda'], torch.Tensor):
+        torch.cuda.set_rng_state(state['cuda'].cpu())
+    elif state['cuda'] is not None:
         torch.cuda.set_rng_state_all([value.cpu() for value in state['cuda']])
 
 
@@ -80,7 +85,7 @@ class BEVFormerTrainer(Trainer):
     test_dataset : Dataset, optional
         Optional detection test dataset.
     device : str or torch.device, optional
-        Single CPU or CUDA device. CPU requires explicit `precision='fp32'`.
+        Per-process CPU or CUDA device. CPU requires explicit `precision='fp32'`.
 
     Notes
     -----
@@ -89,7 +94,9 @@ class BEVFormerTrainer(Trainer):
     Historical BEV is rebuilt without gradients; only the current frame trains.
     Validation uses prepared ego-frame nuScenes diagnostics, not official NDS
     or global-coordinate result export. No velocity or attributes are fabricated.
-    This initial implementation rejects multi-process DDP explicitly.
+    DDP uses equal-length distributed training shards and rank-zero evaluation
+    over the complete validation set. All ranks must call train, evaluate, and
+    save_checkpoint together. Only rank zero writes shared artifacts.
 
     Checkpoints retain one latest state and one best model. Resume is supported
     at completed accumulation windows, including mid-epoch, with RNG, loader
@@ -111,9 +118,10 @@ class BEVFormerTrainer(Trainer):
     ) -> None:
         self.train_config = config or BEVFormerTrainConfig()
         self.train_config.__post_init__()
+        world_size = dist.get_world_size() if dist.is_initialized() else 1
         scheduler = self.train_config.scheduler
         if scheduler is not None and scheduler.get('name') == 'warmup_cosine_lr' and scheduler.get('kwargs', {}).get('total_steps') is None:
-            updates_per_epoch = math.ceil(math.ceil(len(train_dataset) / self.train_config.batch_size) / self.train_config.gradient_accumulation_steps)
+            updates_per_epoch = math.ceil(math.ceil(math.ceil(len(train_dataset) / world_size) / self.train_config.batch_size) / self.train_config.gradient_accumulation_steps)
             total_steps = updates_per_epoch * self.train_config.num_epochs
             if self.train_config.max_optimizer_steps is not None:
                 total_steps = min(total_steps, self.train_config.max_optimizer_steps)
@@ -126,8 +134,6 @@ class BEVFormerTrainer(Trainer):
         self.data_config = data_config
         self.loss_config = loss_config or LossConfig()
         model.config.validate_data_config(data_config)
-        if dist.is_initialized() and dist.get_world_size() > 1:
-            raise ValueError("BEVFormerTrainer currently supports one process; distributed validation/resume is not implemented.")
         for dataset in (train_dataset, val_dataset, test_dataset):
             while isinstance(dataset, Subset):
                 dataset = dataset.dataset
@@ -170,6 +176,7 @@ class BEVFormerTrainer(Trainer):
         self.run_dir = Path(self.log_dir) / self.run_name
         self.run_dir.mkdir(parents=True, exist_ok=True)
         self._contract = {
+            'world_size': self.world_size,
             'model': asdict(model.config),
             'data': asdict(data_config),
             'loss': asdict(self.loss_config),
@@ -187,11 +194,63 @@ class BEVFormerTrainer(Trainer):
         self._write_json('environment.json', {
             'torch_version': str(torch.__version__),
             'device': str(self.device),
+            'world_size': self.world_size,
+            'effective_batch_size': self.batch_size * self.train_config.gradient_accumulation_steps * self.world_size,
             'backbone_initialization': model.image_encoder.backbone.initialization
         })
 
     def _get_next_run_index(self) -> str:
-        return datetime.now().strftime('%Y%m%d-%H%M%S-%f')
+        return self._on_rank_zero(lambda: datetime.now().strftime('%Y%m%d-%H%M%S-%f'))
+
+    def _on_rank_zero(self, action: Callable[[], Any]) -> Any:
+        if not self._is_distributed:
+            return action()
+
+        payload = [None, None]
+        if self.rank == 0:
+            try:
+                payload[0] = action()
+            except Exception as error:
+                payload[1] = f"{type(error).__name__}: {error}"
+
+        dist.broadcast_object_list(payload, src=0)
+        if payload[1] is not None:
+            raise RuntimeError(f"Rank-zero operation failed: {payload[1]}")
+
+        return payload[0]
+
+    def _resolve_device(self, device: Optional[Union[torch.device, int]]) -> torch.device:
+        if torch.cuda.is_available() and (device is None or torch.device(device).type == 'cuda'):
+            index = int(os.environ.get('LOCAL_RANK', self.rank))
+            if device is not None and torch.device(device).index is not None:
+                index = torch.device(device).index
+
+            torch.cuda.set_device(index)
+            return torch.device('cuda', index)
+
+        return super()._resolve_device(device)
+
+    def _build_sampler(self, dataset: Optional[Dataset], shuffle: bool) -> Optional[DistributedSampler]:
+        # Validation must keep complete scene chains without padding duplicates.
+        if dataset is None or not self._is_distributed or not shuffle:
+            return None
+
+        return DistributedSampler(
+            dataset,
+            num_replicas=self.world_size,
+            rank=self.rank,
+            shuffle=self.train_config.shuffle_train,
+            seed=self.train_config.seed
+        )
+
+    def _mean_across_ranks(self, values: Dict[str, float]) -> Dict[str, float]:
+        if not self._is_distributed:
+            return values
+
+        names = sorted(values)
+        totals = torch.tensor([values[name] for name in names], dtype=torch.float64, device=self.device)
+        dist.all_reduce(totals)
+        return dict(zip(names, (totals / self.world_size).tolist()))
 
     def _build_criterion(self, config: Dict) -> nn.Module:
         if config != {'name': 'detection_loss', 'kwargs': {}}:
@@ -245,6 +304,9 @@ class BEVFormerTrainer(Trainer):
         # Recreate this epoch's order; replayed reads must not consume model RNG.
         rng = _rng_state()
         try:
+            if isinstance(self.train_loader.sampler, DistributedSampler):
+                self.train_loader.sampler.set_epoch(self._epoch)
+
             self.train_loader.generator.manual_seed(self.train_config.seed + self._epoch)
             iterator = iter(self.train_loader)
             for _ in range(self._batch_offset):
@@ -255,7 +317,7 @@ class BEVFormerTrainer(Trainer):
             _restore_rng(rng)
 
     def _write_json(self, name: str, data: Dict[str, Any]) -> None:
-        (self.run_dir / name).write_text(json.dumps(data, indent=2, allow_nan=False) + '\n', encoding='utf-8')
+        self._on_rank_zero(lambda: (self.run_dir / name).write_text(json.dumps(data, indent=2, allow_nan=False) + '\n', encoding='utf-8'))
 
     def _memory(self) -> Dict[str, float]:
         if self.device.type != 'cuda':
@@ -266,6 +328,18 @@ class BEVFormerTrainer(Trainer):
             'peak_reserved_mib': torch.cuda.max_memory_reserved(self.device) / 2 ** 20
         }
 
+    def _backward_batch(self, batch: Dict[str, Any], boundary: bool) -> Dict[str, Any]:
+        sync = self.model.no_sync() if self._is_distributed and not boundary else nullcontext()
+        with sync:
+            with self._autocast():
+                output = temporal_detection_forward(self.model, batch)
+                losses = self.criterion(output, batch['targets'])
+                normalized = losses['loss'] / self.train_config.gradient_accumulation_steps
+
+            self.scaler.scale(normalized).backward()
+
+        return losses
+
     def _update(self) -> Tuple[bool, Optional[float]]:
         self.scaler.unscale_(self.optimizer)
         parameters = [parameter for parameter in self.model.parameters() if parameter.grad is not None]
@@ -273,6 +347,11 @@ class BEVFormerTrainer(Trainer):
             raise RuntimeError("Current-frame loss produced no model gradients.")
 
         finite = all(torch.isfinite(parameter.grad).all() for parameter in parameters)
+        if self._is_distributed:
+            flag = torch.tensor(int(finite), device=self.device)
+            dist.all_reduce(flag, op=dist.ReduceOp.MIN)
+            finite = bool(flag.item())
+
         norm = None
         if finite:
             if self.train_config.check_component_gradients:
@@ -290,8 +369,17 @@ class BEVFormerTrainer(Trainer):
         elif not self.scaler.is_enabled():
             raise RuntimeError("Non-finite unscaled gradients.")
 
-        self.scaler.step(self.optimizer)
-        self.scaler.update()
+        if finite or not self._is_distributed:
+            self.scaler.step(self.optimizer)
+            self.scaler.update()
+        else:
+            # Every rank must skip and use the same next scale, even if only
+            # one rank observed nonfinite gradients after unscaling.
+            self.scaler.update(new_scale=self.scaler.get_scale() * self.scaler.get_backoff_factor())
+            scaler_state = self.scaler.state_dict()
+            scaler_state['_growth_tracker'] = 0
+            self.scaler.load_state_dict(scaler_state)
+
         self.optimizer.zero_grad(set_to_none=True)
         self._window_count = 0
         if finite:
@@ -302,9 +390,14 @@ class BEVFormerTrainer(Trainer):
 
         return finite, norm
 
-    @torch.no_grad()
     def _evaluate_loader(self, loader: DataLoader, stage: str = 'validation') -> Dict[str, Any]:
+        return self._on_rank_zero(lambda: self._evaluate_local_loader(loader, stage))
+
+    @torch.no_grad()
+    def _evaluate_local_loader(self, loader: DataLoader, stage: str = 'validation') -> Dict[str, Any]:
         training = self.model.training
+        criterion_training = self.criterion.training
+        self.criterion.eval()
         rng = _rng_state()
         self.model.eval()
         metric = NuScenesDetectionMetrics()
@@ -316,7 +409,7 @@ class BEVFormerTrainer(Trainer):
             for raw_batch in loader:
                 batch = self._move_batch_to_device(raw_batch)
                 with self._autocast(validation=True):
-                    output = state.forward(self.model, batch) if state is not None else temporal_detection_forward(self.model, batch)
+                    output = state.forward(self.model_module, batch) if state is not None else temporal_detection_forward(self.model_module, batch)
                     losses = self.criterion(output, batch['targets'])
 
                 decoded = self.model_module.detection_head.decode(output)
@@ -355,6 +448,7 @@ class BEVFormerTrainer(Trainer):
             }
         finally:
             self.model.train(training)
+            self.criterion.train(criterion_training)
             _restore_rng(rng)
 
     def _run_validation_loop(self) -> Dict[str, Any]:
@@ -376,6 +470,9 @@ class BEVFormerTrainer(Trainer):
         return self._evaluate_loader(self.test_loader, stage='test')
 
     def _print_metrics(self, metrics: Dict[str, Any]) -> None:
+        if self.rank != 0:
+            return
+
         validation = 'val_loss' in metrics
         fields = ["Val" if validation else "Train"]
         selected = (
@@ -397,21 +494,23 @@ class BEVFormerTrainer(Trainer):
 
     def _validate(self) -> bool:
         result = self._run_validation_loop()
+        train_losses = self._mean_across_ranks({name: value / max(self._epoch_totals['count'], 1) for name, value in self._epoch_totals['losses'].items()})
+        memory = self._on_rank_zero(self._memory)
         logs = {
             'epoch': self._epoch + self._batch_offset / len(self.train_loader),
             'step': self.optimizer_step,
             'micro_step': self.micro_step,
             'learning_rate': self.optimizer.param_groups[0]['lr'],
-            **{f'train_{name}': value / max(self._epoch_totals['count'], 1) for name, value in self._epoch_totals['losses'].items()},
+            **{f'train_{name}': value for name, value in train_losses.items()},
             **{f'val_{name}': value for name, value in result['losses'].items()},
             **{f'val_{name}': result['metrics'][name] for name in ('mAP', 'mATE', 'mASE', 'mAOE')},
-            **self._memory()
+            **memory
         }
         score = self._extract_best_model_score(logs)
         if self._is_better_best_model_score(score):
             self.best_model_score = score
             if self.best_model_path:
-                torch.save(self.model_module.state_dict(), self.best_model_path)
+                self._on_rank_zero(lambda: torch.save(self.model_module.state_dict(), self.best_model_path))
 
         self._step_scheduler('validation', {'loss': result['losses']['loss']})
         logs['learning_rate'] = self.optimizer.param_groups[0]['lr']
@@ -419,7 +518,13 @@ class BEVFormerTrainer(Trainer):
         self.log_csv(logs)
         self._last_validation_step = self.optimizer_step
         self._print_metrics(logs)
-        return self._run_validation_callbacks(self._epoch, logs)
+        stop = self._run_validation_callbacks(self._epoch, logs)
+        if self._is_distributed:
+            flag = torch.tensor(int(stop), device=self.device)
+            dist.all_reduce(flag, op=dist.ReduceOp.MAX)
+            stop = bool(flag.item())
+
+        return stop
 
     def _limit_reached(self) -> bool:
         limit = self.train_config.max_optimizer_steps
@@ -454,13 +559,13 @@ class BEVFormerTrainer(Trainer):
         self.optimizer.zero_grad(set_to_none=True)
         stop = False
         with (
-            (self.run_dir / 'updates.jsonl').open('a', encoding='utf-8') as stream,
+            ((self.run_dir / 'updates.jsonl').open('a', encoding='utf-8') if self.rank == 0 else nullcontext()) as stream,
             tqdm(
                 total=self.num_epochs * len(self.train_loader),
                 initial=self._epoch * len(self.train_loader) + self._batch_offset,
                 desc="Training",
                 unit='batch',
-                disable=not self.progress_bar,
+                disable=not self.progress_bar or self.rank != 0,
                 dynamic_ncols=True
             ) as progress
         ):
@@ -477,12 +582,12 @@ class BEVFormerTrainer(Trainer):
                 window_tokens = []
                 for raw_batch in iterator:
                     batch = self._move_batch_to_device(raw_batch)
-                    with self._autocast():
-                        output = temporal_detection_forward(self.model, batch)
-                        losses = self.criterion(output, batch['targets'])
-                        normalized = losses['loss'] / self.train_config.gradient_accumulation_steps
+                    boundary = (
+                        self._window_count + 1 == self.train_config.gradient_accumulation_steps
+                        or self._batch_offset + 1 == len(self.train_loader)
+                    )
+                    losses = self._backward_batch(batch, boundary)
 
-                    self.scaler.scale(normalized).backward()
                     self.micro_step += 1
                     self._batch_offset += 1
                     progress.update(1)
@@ -505,6 +610,12 @@ class BEVFormerTrainer(Trainer):
                     if epoch_end:
                         self._step_scheduler('epoch')
 
+                    window_losses = self._mean_across_ranks(window_losses)
+                    if self._is_distributed:
+                        tokens = [None] * self.world_size
+                        dist.all_gather_object(tokens, window_tokens)
+                        window_tokens = [token for rank_tokens in tokens for token in rank_tokens]
+
                     record = {
                         'optimizer_step': self.optimizer_step,
                         'micro_step': self.micro_step,
@@ -516,8 +627,10 @@ class BEVFormerTrainer(Trainer):
                         **{name: value / window_size for name, value in window_losses.items()},
                         **self._memory()
                     }
-                    stream.write(json.dumps(record, allow_nan=False) + '\n')
-                    stream.flush()
+                    if stream is not None:
+                        stream.write(json.dumps(record, allow_nan=False) + '\n')
+                        stream.flush()
+
                     window_losses = {}
                     window_tokens = []
                     if updated and self.optimizer_step % self.logging_steps == 0:
@@ -544,7 +657,7 @@ class BEVFormerTrainer(Trainer):
                         self._epoch_totals = {'count': 0, 'losses': {}}
 
                     checkpoint_due = self.train_config.checkpoint_steps and updated and self.optimizer_step % self.train_config.checkpoint_steps == 0
-                    if validation_due or checkpoint_due or stop or (epoch_end and self.train_config.validate_at_epoch_end):
+                    if validation_due or checkpoint_due or stop or epoch_end:
                         self.save_checkpoint()
 
                     if self._stop_at_boundary() and not stop:
@@ -569,6 +682,8 @@ class BEVFormerTrainer(Trainer):
     ) -> None:
         """
         Atomically replace the latest resumable state at an update boundary.
+
+        All DDP ranks must call this method together; rank zero writes the file.
 
         Parameters
         ----------
@@ -596,6 +711,16 @@ class BEVFormerTrainer(Trainer):
         if self._window_count:
             raise RuntimeError("Checkpointing requires a completed accumulation window.")
 
+        local_state = {
+            'rng': _rng_state(),
+            'epoch_totals': self._epoch_totals,
+            'buffers': {name: value.detach().cpu().clone() for name, value in self.model_module.named_buffers()}
+        }
+        rank_states = [local_state]
+        if self._is_distributed:
+            rank_states = [None] * self.world_size
+            dist.all_gather_object(rank_states, local_state)
+
         at_epoch_end = self._batch_offset == len(self.train_loader)
         state = {
             'format': 'bevformer_trainer_v1',
@@ -616,12 +741,17 @@ class BEVFormerTrainer(Trainer):
             'best_model_score': self.best_model_score,
             'history': self.history,
             'callbacks': [callback.__dict__ for callback in self.callbacks],
-            'rng': _rng_state()
+            'rng': local_state['rng'],
+            'rank_states': rank_states
         }
         path = Path(self.checkpoint_path)
         temporary = path.with_suffix('.tmp')
-        torch.save(state, temporary)
-        temporary.replace(path)
+
+        def write() -> None:
+            torch.save(state, temporary)
+            temporary.replace(path)
+
+        self._on_rank_zero(write)
 
     def load_checkpoint(self, checkpoint_path: str) -> None:
         """
@@ -632,11 +762,15 @@ class BEVFormerTrainer(Trainer):
         checkpoint_path : str
             Trusted checkpoint produced by this subclass. Epoch/step limits and
             logging directory may change; architecture, data, optimization and
-            accumulation settings must match. Stochastic worker state is not saved.
+            accumulation settings and world size must match. All ranks load their
+            own RNG/buffer state. Stochastic loader-worker state is not saved.
         """
         state = torch.load(checkpoint_path, map_location=self.device, weights_only=True)
         if state.get('format') != 'bevformer_trainer_v1':
             raise ValueError("Expected a BEVFormerTrainer checkpoint.")
+
+        if state['contract'].get('world_size', 1) != self.world_size:
+            raise ValueError("Checkpoint world size differs; equivalent resume requires the same worker count.")
 
         for name in ('model', 'data', 'loss', 'train_dataset', 'val_dataset', 'rng_policy'):
             if state['contract'].get(name) != self._contract[name]:
@@ -673,4 +807,13 @@ class BEVFormerTrainer(Trainer):
         self.run_dir.mkdir(parents=True, exist_ok=True)
         self._log_header_written = Path(self.logging_path).exists()
         self._write_json('resume_config.json', self._contract)
-        _restore_rng(state['rng'])
+        rank_state = state.get('rank_states', [state])[self.rank]
+        if self._batch_offset:
+            self._epoch_totals = rank_state['epoch_totals']
+
+        with torch.no_grad():
+            for name, buffer in self.model_module.named_buffers():
+                if 'buffers' in rank_state:
+                    buffer.copy_(rank_state['buffers'][name])
+
+        _restore_rng(rank_state['rng'])

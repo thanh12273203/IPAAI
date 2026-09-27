@@ -22,7 +22,7 @@ DETR-style 3D detection head.
 | Encoder / head | One BEV encoder layer; 300 queries; three decoder layers |
 | Training | Batch size 1, gradient accumulation, FP16 on CUDA; FP32 available |
 
-The training notebook and YAML now select a larger experiment: **ImageNet
+The training notebook selects a larger experiment: **ImageNet
 ResNet50, width 256, three encoder layers, six decoder layers**, and two hidden
 layers per prediction branch. The 100×100 BEV and 300 queries remain unchanged.
 Start with physical batch 1 / accumulation 8; GPU fit has not been measured for
@@ -30,6 +30,16 @@ this preset. Six epochs give 5,412 planned updates on the current manifest.
 AdamW uses a 0.1 backbone LR multiplier, 500-update linear warmup, then cosine
 decay. Explicit `backbone_weights='IMAGENET1K_V1'` downloads official PyTorch
 weights into `logs/pretrained`, recording the identifier and SHA256.
+
+The terminal preset in `configs/train_BEVFormer.yaml` selects a separate, larger
+R50 experiment: **900×1600 images, 200×200 BEV, six encoder layers, six decoder
+layers, 300 queries, and 24 epochs**. It uses all **700 official training scenes
+and 150 official validation scenes**, with its own manifest and experiment/artifact
+name. Validation runs each epoch; logging runs every 50 updates. Batch
+1 per GPU and accumulation 1 give effective batch 2 with two GPUs. This follows
+the paper's per-GPU batch and the official configuration's lack of accumulation;
+the official eight-GPU launch has global batch 8. This is a local architecture,
+not the paper's ResNet101-DCN configuration. Notebooks retain their explicit setup.
 
 Zero-LiDAR/zero-radar-point annotations are excluded by default. Object queries
 use standard-deviation-1 initialization to spread initial references. Validation
@@ -49,7 +59,7 @@ Local design choices include a C4/C5/P6 FPN, learned row/column BEV positions,
 pose-based planar history warping, and metric-center regression/matching
 (`metric_centers_v2`). Camera/level embeddings are enabled; CAN-bus conditioning
 is disabled by default. Boxes use ego-frame centers, dimensions, and yaw;
-velocity and attributes are not predicted. Training currently uses one process.
+velocity and attributes are not predicted. Training supports one process or DDP through `torchrun`; validation runs on rank zero over complete scene chains.
 Reported mAP/mATE/mASE/mAOE are prepared-box diagnostics; official nuScenes
 result conversion, full evaluation, and NDS remain future work. Overfit checks
 measure memorization, not held-out accuracy.
@@ -75,7 +85,7 @@ is passed to the script. Archive filenames are `v1.0-trainval_meta.tgz` and
 `v1.0-trainval01_keyframes.tgz` through `v1.0-trainval10_keyframes.tgz`.
 
 ```bash
-python -m scripts.download_nuscenes --urls-file data/nuscenes_urls.txt --remove-archives
+python -m scripts.download --urls-file data/nuscenes_urls.txt --remove-archives
 ```
 
 The script resumes interrupted downloads, merges archives into the existing layout,
@@ -106,7 +116,7 @@ Verification checks presence and nonzero size, not cryptographic file integrity.
 To check an installation without downloading:
 
 ```bash
-python -m scripts.download_nuscenes --verify-only --dataroot data
+python -m scripts.download --verify-only --dataroot data
 ```
 
 Start with the notebooks, using the project's venv kernel:
@@ -117,28 +127,108 @@ Start with the notebooks, using the project's venv kernel:
    training with `BEVFormerTrainer`, logs, checkpoint resume, and validation.
 
 Both notebooks declare parameters directly in their cells and use the 180/20
-scene split. [BEVFormer_training.yaml](configs/BEVFormer_training.yaml) is reserved
-for future script/job runs, including tmux; CLI YAML integration is pending.
+scene split. [train_BEVFormer.yaml](configs/train_BEVFormer.yaml) supplies
+the larger terminal experiment configuration to the training CLI and jobs.
 
 ## Command-line tools
 
 Create a reproducible scene manifest:
 
 ```bash
-PYTHONPATH=. python scripts/build_nuscenes_manifest.py \
+PYTHONPATH=. python scripts/build_manifest.py \
     --dataroot data --output configs/bevformer_lite_180train_20val/scenes.json \
     --subset-size 200 --validation-fraction 0.1 --seed 42
 ```
 
-Preview data preparation and image features:
+For the full-data terminal preset, build or transfer its separate official manifest:
 
 ```bash
-PYTHONPATH=. python scripts/train.py \
-    --dataroot data --manifest configs/bevformer_lite_180train_20val/scenes.json
+python -m scripts.build_manifest --dataroot data \
+    --output configs/nuscenes_official_trainval/scenes.json --official-split
 ```
 
-Despite its name, `scripts/train.py` currently stops at data/image-feature
-preparation. Use the training notebook for the full trainer workflow.
+This uses official validation for model validation, changing the earlier protocol
+that reserved it for later sanitization evaluation. The original 180/20 manifest
+remains available for the notebooks and previous experiments.
+
+Train from YAML, from the repository root with the environment activated.
+Direct execution defaults to at most two visible GPUs:
+
+```bash
+python -m scripts.train --config-path configs/train_BEVFormer.yaml
+```
+
+Select a worker count with `--num-processes 2`, or use `--num-processes 1` for
+one GPU. An explicit `--device cuda:2` also selects a single GPU. CPU execution
+uses one worker unless a count is supplied. The equivalent torchrun command is:
+
+```bash
+torchrun --standalone --nproc-per-node=2 --module scripts.train \
+    --config configs/train_BEVFormer.yaml
+```
+
+Use `CUDA_VISIBLE_DEVICES` to select GPUs. CUDA workers use `LOCAL_RANK`;
+CPU distributed tests use Gloo. The preset keeps batch 1 and accumulation 1
+**per GPU**, giving effective batch 2 on two GPUs. Learning rate is not automatically
+scaled. The scheduler horizon is resolved from per-rank batches and accumulation.
+Training uses seeded `DistributedSampler` shards, which pad with repeated samples
+when the dataset size is not divisible by the worker count.
+
+Before training, the script benchmarks the actual training path and serial
+validation, prints projected remaining hours and peak GPU memory, and compares
+the total with `experiment.wall_time_budget_hours` (168 hours). It saves
+`runtime_estimate.json` in the run directory. Temporary probe updates restore
+weights, optimizer, scheduler, scaler, RNG, and counters before training starts.
+To measure without starting the full run:
+
+```bash
+CUDA_VISIBLE_DEVICES=0,1 python -m scripts.train \
+    --config-path configs/train_BEVFormer.yaml --num-processes 2 --estimate-only
+```
+
+Select only GPUs assigned to your cluster allocation. Use `--benchmark-warmup`,
+`--benchmark-updates`, and `--benchmark-validation-batches` to change the default
+2 warmup updates, 5 timed updates, and 8 validation batches. Use
+`--skip-runtime-estimate` to skip the probe. Timing includes data loading,
+temporal history, backward, optimizer updates, and DDP synchronization. It
+excludes queueing, preemption, checkpoint/figure writes, full-set metric
+finalization, and future changes in cluster load. A short probe establishes
+observed memory use, not a worst-case memory bound. The budget comparison is
+informational; use `--estimate-only` when deciding whether to start training.
+
+Validate YAML without loading data or downloading weights, or resume a run:
+
+```bash
+python -m scripts.train --config configs/train_BEVFormer.yaml --check-config
+torchrun --standalone --nproc-per-node=4 --module scripts.train \
+    --config configs/train_BEVFormer.yaml --resume logs/EXPERIMENT/BEVFormer/checkpoints/RUN.pt
+```
+
+The CLI accepts `experiment`, `split`, `data`, `model`, `loss`, and `train`
+sections and rejects unknown options. Relative paths are repository-relative.
+`--config-path` and `--checkpoint-path` match the example script; `--config` and
+`--resume` remain supported aliases. `--seed` overrides both data and training
+seeds; otherwise YAML controls them. `--device` overrides the configured device; CPU selects the explicit
+`experiment.cpu_precision: fp32`. Loader fields in `train` override their `data`
+counterparts. The manifest must already exist and match the declared split.
+The CLI records resolved settings, the manifest, and source revision/status under
+`logs/`; result paths use `experiment.output_dir` and are created only on export.
+
+DDP validation and test evaluation run on rank zero with the unwrapped model,
+then broadcast complete results. This preserves chronological BEV state, evaluates
+each validation sample exactly once, and avoids averaging per-rank AP values.
+Validation is currently serial; other GPUs wait. Rank zero alone writes logs,
+best weights, and the latest checkpoint. All workers must enter training,
+evaluation, and checkpoint saving together. Resume requires the same worker count
+and restores each rank's RNG, buffers, and partial-epoch metrics. An automatic
+scheduler horizon is restored from the checkpoint, even if the epoch limit changes.
+Exact stochastic continuation assumes deterministic data and zero loader workers.
+
+For a long terminal job, run the command inside a tmux session and detach with
+Ctrl+B, then D. To request a checkpointed stop of a torchrun job, send SIGINT to
+one **worker** PID (`kill -INT PID`); workers finish the accumulation window and
+stop together. Interrupting the spawn/torchrun launcher may terminate workers before
+a checkpoint can be saved.
 
 Run supervised overfit diagnostics on a CUDA device:
 

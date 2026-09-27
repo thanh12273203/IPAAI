@@ -1,27 +1,29 @@
-# Repository-relative paths for future script/job training, including tmux.
+# Larger R50 experiment; start a fresh run after validating memory and throughput.
+# Repository-relative paths for scripts.train, local spawning, torchrun, and tmux.
+# Paper: batch 1 per GPU; no accumulation specified (use 1). Two GPUs give global batch 2.
+# The official launch uses 8 GPUs/global batch 8; this two-GPU run differs in global batch.
 # Notebooks declare their settings directly in cells and do not load this file.
 experiment:
-  name: 'bevformer_r50_256_180train_20val'
+  name: 'bevformer_r50_256_bev100_450x800_700train_150val'
   device: 'auto'
   cpu_precision: 'fp32'
-  output_dir: 'outputs/bevformer_r50_256_180train_20val'
+  output_dir: 'outputs/bevformer_r50_256_bev100_450x800_700train_150val'
   resume_checkpoint: null
+  wall_time_budget_hours: 168  # one-week allocation on two GPUs
 
+# Full official split; validation scenes are held out from optimization.
 split:
-  train_scenes: 180
-  validation_scenes: 20
+  train_scenes: 700
+  validation_scenes: 150
 
 data:
   dataroot: 'data'
-  manifest_path: 'configs/bevformer_lite_180train_20val/scenes.json'
+  manifest_path: 'configs/nuscenes_official_trainval/scenes.json'
   history_frames: 3
   image_size: [450, 800]
   mean: [0.485, 0.456, 0.406]
   std: [0.229, 0.224, 0.225]
   center_range: [-51.2, -51.2, -5.0, 51.2, 51.2, 3.0]
-  batch_size: 1
-  num_workers: 0
-  pin_memory: true
   seed: 42
   box_encoding: 'ego_xyz_logwlh_sincos_v1'
   filter_empty_boxes: true
@@ -38,7 +40,7 @@ model:
   bev_range: [-51.2, -51.2, 51.2, 51.2]
   box_z_range: [-5.0, 3.0]
   reference_height_range: [-5.0, 3.0]
-  num_encoder_layers: 3
+  num_encoder_layers: 6
   ffn_dim: 512
   encoder_dropout: 0.1
   num_attention_heads: 8
@@ -74,10 +76,10 @@ loss:
 
 train:
   task_mode: 'detection'
-  batch_size: 1
-  num_epochs: 6
+  batch_size: 1  # per GPU
+  num_epochs: 16
   max_optimizer_steps: null
-  gradient_accumulation_steps: 8
+  gradient_accumulation_steps: 1  # no gradient accumulation
   precision: 'fp16'
   validation_precision: 'fp32'
   validation_mode: 'chronological'
@@ -91,7 +93,7 @@ train:
   scheduler:
     name: 'warmup_cosine_lr'
     kwargs:
-      total_steps: null  # resolved from dataset size, batch size, accumulation, and epochs
+      total_steps: null  # resolved from dataset size, world size, per-GPU batch, accumulation, and epochs
       warmup_steps: 500
       warmup_start_factor: 0.3333333333333333
       min_lr_ratio: 0.001
@@ -99,17 +101,17 @@ train:
   max_grad_norm: 35.0
   shuffle_train: true
   seed: 42
-  eval_strategy: 'steps'
-  eval_steps: 450
-  validate_at_epoch_end: false
+  eval_strategy: 'epoch'
+  eval_steps: 0
+  validate_at_epoch_end: true
   checkpoint_steps: 0
-  logging_steps: 150
-  logging_dir: 'logs/bevformer_r50_256_180train_20val'
-  num_workers: 0
+  logging_steps: 1000
+  logging_dir: 'logs/bevformer_r50_256_bev100_450x800_700train_150val'
+  num_workers: 0  # per GPU; increase after measuring host memory and input throughput
   pin_memory: true
   progress_bar: false
   best_model_monitor: 'val_loss'
   best_model_mode: 'min'
   save_best: true
   save_ckpt: true
-  save_fig: false
+  save_fig: true

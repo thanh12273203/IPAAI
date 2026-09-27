@@ -1,5 +1,7 @@
 import os
 import random
+from datetime import timedelta
+from typing import Optional
 
 import numpy as np
 
@@ -41,24 +43,46 @@ def set_seed(seed: int = 42, deterministic: bool = True) -> None:
     torch.use_deterministic_algorithms(deterministic)
 
 
-def setup_ddp(rank: int, world_size: int) -> None:
+def setup_ddp(
+    rank: int,
+    world_size: int,
+    backend: str = 'nccl',
+    init_method: Optional[str] = None,
+    timeout: Optional[timedelta] = None
+) -> None:
     """
-    Initialize the CUDA process group when multiple workers are requested.
+    Initialize a process group when multiple workers are requested.
 
     Parameters
     ----------
     rank : int
-        Process rank and local CUDA device index.
+        Global process rank; LOCAL_RANK selects the CUDA device when supplied.
     world_size : int
         Number of distributed workers.
+    backend : str
+        NCCL for CUDA training or Gloo for CPU training.
+    init_method : str, optional
+        Explicit rendezvous URI, such as env:// for torchrun or file:// for
+        locally spawned workers. None retains the legacy localhost setup.
+    timeout : timedelta, optional
+        Collective timeout; None uses the PyTorch backend default.
     """
     if world_size <= 1:
         return
 
-    os.environ['MASTER_ADDR'] = 'localhost'
-    os.environ['MASTER_PORT'] = '12355'
-    torch.cuda.set_device(rank)
-    init_process_group('nccl', rank=rank, world_size=world_size)
+    if init_method is None:
+        os.environ['MASTER_ADDR'] = 'localhost'
+        os.environ['MASTER_PORT'] = '12355'
+    if backend == 'nccl':
+        torch.cuda.set_device(int(os.environ.get('LOCAL_RANK', rank)))
+
+    options = {'backend': backend, 'rank': rank, 'world_size': world_size}
+    if init_method is not None:
+        options['init_method'] = init_method
+    if timeout is not None:
+        options['timeout'] = timeout
+
+    init_process_group(**options)
 
 
 def cleanup_ddp() -> None:

@@ -700,7 +700,7 @@ def test_manifest_cli_and_overwrite_policy(
     repo_root = Path(__file__).resolve().parents[1]
     command = [
         sys.executable,
-        'scripts/build_nuscenes_manifest.py',
+        'scripts/build_manifest.py',
         '--dataroot',
         str(tmp_path),
         '--output',
@@ -956,3 +956,107 @@ def test_nuscenes_installation_verifies_keyframes_without_sweeps(dataset_files: 
     (root / record['filename']).write_bytes(b'')
     with pytest.raises(FileNotFoundError, match='empty keyframe'):
         verify_nuscenes_download(root)
+
+
+@pytest.mark.parametrize('launcher,device', [('single', 'cpu'), ('spawn', 'cpu'), ('torchrun', 'cpu'), ('spawn', 'cuda')])
+def test_yaml_training_cli_and_resume(dataset_files: Tuple, launcher: str, device: str) -> None:
+    import yaml
+
+    if device == 'cuda' and torch.cuda.device_count() < 2:
+        pytest.skip("Two GPUs are required for the local CUDA launcher.")
+
+    workers = 1 if launcher == 'single' else 2
+    root, manifest, _ = dataset_files
+    manifest_path = save_scene_split_manifest(manifest, root / 'manifest.json')
+    repo = Path(__file__).resolve().parents[1]
+    payload = yaml.safe_load((repo / 'configs/train_BEVFormer.yaml').read_text())
+    payload['experiment'].update(device=device, output_dir=str(root / 'outputs'))
+    payload['split'] = {'train_scenes': 2, 'validation_scenes': 1}
+    payload['data'].update(dataroot=str(root), manifest_path=str(manifest_path), image_size=[32, 32], history_frames=1)
+    payload['model'].update(
+        backbone='resnet18',
+        backbone_weights=None,
+        model_dim=16,
+        bev_shape=[4, 4],
+        num_object_queries=4,
+        num_encoder_layers=1,
+        num_decoder_layers=1,
+        ffn_dim=32,
+        decoder_ffn_dim=32
+    )
+    payload['train'].update(logging_dir=str(root / 'logs'), num_epochs=2, max_optimizer_steps=1, gradient_accumulation_steps=2, save_fig=False)
+    payload['train']['scheduler']['kwargs']['warmup_steps'] = 0
+    config_path = root / 'train.yaml'
+    config_path.write_text(yaml.safe_dump(payload))
+    command = [sys.executable]
+    if launcher == 'torchrun':
+        command += ['-m', 'torch.distributed.run', '--standalone', '--nproc-per-node=2', '--module', 'scripts.train']
+    else:
+        command += ['-m', 'scripts.train']
+
+    if launcher == 'spawn':
+        command += ['--num-processes', '2']
+
+    environment = {**os.environ, 'OMP_NUM_THREADS': '1', 'PYTHONPATH': str(repo)}
+    if device == 'cpu':
+        environment['CUDA_VISIBLE_DEVICES'] = ''
+
+    config_option = '--config' if launcher == 'torchrun' else '--config-path'
+    resume_option = '--resume' if launcher == 'torchrun' else '--checkpoint-path'
+    command += [config_option, str(config_path), '--benchmark-warmup', '1', '--benchmark-updates', '2', '--benchmark-validation-batches', '2']
+    result = subprocess.run(command + ['--estimate-only'], cwd=repo, env=environment, capture_output=True, text=True, timeout=120)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert not list((root / 'logs').glob('BEVFormer/checkpoints/*.pt'))
+    reports = list((root / 'logs').glob('BEVFormer/*/runtime_estimate.json'))
+    assert len(reports) == 1
+    report = json.loads(reports[0].read_text())
+    assert report['world_size'] == workers
+    assert report['wall_time_budget_hours'] == 168
+    assert report['remaining_optimizer_updates'] == 1
+    result = subprocess.run(command, cwd=repo, env=environment, capture_output=True, text=True, timeout=120)
+    assert result.returncode == 0, result.stdout + result.stderr
+    checkpoints = list((root / 'logs').glob('BEVFormer/checkpoints/*.pt'))
+    assert len(checkpoints) == 1
+    state = torch.load(checkpoints[0], weights_only=True)
+    assert state['optimizer_step'] == 1
+    assert state['contract']['world_size'] == workers
+    assert state['contract']['train']['precision'] == ('fp32' if device == 'cpu' else 'fp16')
+    run = root / 'logs' / 'BEVFormer' / state['run_name']
+    assert (run / 'scene_manifest.json').exists()
+    assert json.loads((run / 'experiment.json').read_text())['world_size'] == workers
+    horizon = state['contract']['train']['scheduler']['kwargs']['total_steps']
+    payload['train']['max_optimizer_steps'] = 2
+    config_path.write_text(yaml.safe_dump(payload))
+    result = subprocess.run(command + [resume_option, str(checkpoints[0])], cwd=repo, env=environment, capture_output=True, text=True, timeout=120)
+    assert result.returncode == 0, result.stdout + result.stderr
+    resumed = torch.load(checkpoints[0], weights_only=True)
+    assert resumed['optimizer_step'] == 2
+    assert resumed['contract']['train']['scheduler']['kwargs']['total_steps'] == horizon
+    assert (run / 'resume_experiment.json').exists()
+    assert not (root / 'outputs').exists()
+
+
+def test_full_official_manifest_and_cli(tmp_path: Path, scene_table: List[Dict[str, str]]) -> None:
+    metadata = tmp_path / 'v1.0-trainval'
+    metadata.mkdir()
+    path = metadata / 'scene.json'
+    path.write_text(json.dumps(scene_table))
+    manifest = build_nuscenes_manifest(tmp_path, official_split=True)
+    splits = create_splits_scenes()
+    assert len(manifest.selected_scenes) == 850
+    assert {scene.name for scene in manifest.train_scenes} == set(splits['train'])
+    assert {scene.name for scene in manifest.validation_scenes} == set(splits['val'])
+    path.write_text(json.dumps(list(reversed(scene_table))))
+    assert build_nuscenes_manifest(tmp_path, official_split=True) == manifest
+    output = tmp_path / 'official.json'
+    result = subprocess.run(
+        [sys.executable, '-m', 'scripts.build_manifest', '--dataroot', str(tmp_path), '--output', str(output), '--official-split'],
+        capture_output=True,
+        text=True,
+        timeout=30
+    )
+    assert result.returncode == 0, result.stderr
+    assert load_scene_split_manifest(output) == manifest
+    path.write_text(json.dumps(scene_table[:-1]))
+    with pytest.raises(ValueError, match='Missing official validation'):
+        build_nuscenes_manifest(tmp_path, official_split=True)

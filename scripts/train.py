@@ -1,241 +1,279 @@
 import argparse
-import copy
 import json
-from dataclasses import replace
-from datetime import datetime, timezone
+import os
+import subprocess
+import time
+from dataclasses import asdict, replace
+from datetime import timedelta
 from pathlib import Path
-from typing import Optional, Sequence
-
-import matplotlib
-matplotlib.use('Agg')
-import matplotlib.pyplot as plt
+from tempfile import TemporaryDirectory
+from typing import Optional
 
 import torch
+import torch.distributed as dist
+import torch.multiprocessing as mp
 
-from src.configs import DataConfig, ModelConfig
-from src.models import ImageEncoder
-from src.utils import set_seed
-from src.utils.data import (
-    build_nuscenes_dataloader,
-    build_nuscenes_manifest,
-    load_scene_split_manifest,
-    move_batch_to_device,
-    save_scene_split_manifest
-)
-from src.utils.viz import plot_image_features, plot_model_batch, plot_preprocessed_sample, plot_raw_sample
+from src.configs import BEVFormerExperiment
+from src.engine import BEVFormerTrainer
+from src.engine.runtime import estimate_training_runtime
+from src.models import BEVFormer
+from src.utils import cleanup_ddp, set_seed, setup_ddp
+from src.utils.data import ImagePreprocessor, NuScenesDataset, SceneSplitManifest, load_scene_split_manifest
 
 
 def parse_args() -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="Prepare nuScenes data and preview shared ResNet18/FPN image features.")
-    parser.add_argument('--dataroot', type=Path, default=Path('data'), help="Installed raw nuScenes keyframes and metadata.")
-    parser.add_argument('--manifest', type=Path, help="Reuse an existing manifest; otherwise generate a scene split for this run.")
-    parser.add_argument('--output-dir', type=Path, default=Path('outputs/data_preparation'))
-    parser.add_argument('--log-dir', type=Path, default=Path('logs/data_preparation'))
-    parser.add_argument('--subset-size', type=int, default=200)
-    parser.add_argument('--validation-fraction', type=float, default=0.1)
-    parser.add_argument('--seed', type=int, default=42)
-    parser.add_argument('--image-size', type=int, nargs=2, metavar=('HEIGHT', 'WIDTH'), default=(450, 800))
-    parser.add_argument('--history-frames', type=int, default=3)
-    parser.add_argument('--batch-size', type=int, default=1)
-    parser.add_argument('--num-workers', type=int, default=0)
-    parser.add_argument('--device', default='cpu', help="Torch device for the prepared batch, e.g. cpu or cuda.")
-    parser.add_argument('--example-index', type=int, default=3, help="Training keyframe index for all three preview stages.")
-    parser.add_argument('--no-visualizations', action='store_true')
-    parser.add_argument('--model-dim', type=int, default=128)
-    parser.add_argument('--backbone-checkpoint', type=Path, help="Optional local ResNet18 weights; default is scratch.")
-    parser.add_argument('--freeze-batch-norm', action='store_true')
-    parser.add_argument('--precision', choices=['fp32', 'fp16', 'bf16'], default='fp32')
+    parser = argparse.ArgumentParser(description="Train BEVFormer from YAML config")
+
+    # Model and configuration arguments
+    parser.add_argument('--config-path', '--config', type=Path, default=Path('configs/train_BEVFormer.yaml'), help="Path to YAML config")
+    parser.add_argument('--checkpoint-path', '--resume', type=Path, help="Checkpoint to restore trainer state")
+    parser.add_argument('--seed', type=int, help="Override the data and training random seed")
+    parser.add_argument('--check-config', action='store_true', help="Validate and print config without loading data or weights")
+
+    # Runtime estimation arguments
+    estimation = parser.add_mutually_exclusive_group()
+    estimation.add_argument('--estimate-only', action='store_true', help="Benchmark and print the estimate, then exit without training")
+    estimation.add_argument('--skip-runtime-estimate', action='store_true', help="Skip the startup benchmark")
+    parser.add_argument('--benchmark-warmup', type=int, default=2, help="Untimed warmup updates")
+    parser.add_argument('--benchmark-updates', type=int, default=5, help="Measured optimizer updates")
+    parser.add_argument('--benchmark-validation-batches', type=int, default=8, help="Measured validation batches")
+
+    # Processing arguments
+    parser.add_argument('--device', help="Override the configured device: auto, cpu, cuda, or cuda:N")
+    parser.add_argument('--num-processes', type=int, help="Local worker count; defaults to at most two visible GPUs, or one CPU worker")
     return parser.parse_args()
 
 
-def main(
-    dataroot: Path,
-    manifest: Optional[Path],
-    output_dir: Path,
-    subset_size: int,
-    validation_fraction: float,
-    seed: int,
-    image_size: Sequence[int],
-    history_frames: int,
-    batch_size: int,
-    num_workers: int,
-    device: str,
-    example_index: int,
-    no_visualizations: bool,
-    model_dim: int,
-    backbone_checkpoint: Optional[Path],
-    freeze_batch_norm: bool,
-    precision: str,
-    log_dir: Path = Path('logs/data_preparation')
+def _load_experiment(
+    config_path: Path,
+    checkpoint_path: Optional[Path],
+    seed: Optional[int],
+    device: Optional[str]
+) -> BEVFormerExperiment:
+    experiment = BEVFormerExperiment.load(config_path)
+    if checkpoint_path is not None:
+        experiment.resume_checkpoint = str(checkpoint_path)
+    if seed is not None:
+        experiment.data = replace(experiment.data, seed=seed)
+        experiment.train = replace(experiment.train, seed=seed)
+    if device is not None:
+        experiment.device = device
+
+    return experiment
+
+
+def _save_run_artifacts(
+    trainer: BEVFormerTrainer,
+    experiment: BEVFormerExperiment,
+    manifest: SceneSplitManifest
 ) -> None:
-    device = torch.device(device)
-    if device.type == 'cuda' and not torch.cuda.is_available():
-        raise RuntimeError("CUDA was requested but is unavailable in the active environment.")
-
-    if precision != 'fp32' and device.type != 'cuda':
-        raise ValueError("Mixed-precision feature previews require CUDA; use fp32 on CPU.")
-    if precision == 'bf16' and not torch.cuda.is_bf16_supported():
-        raise ValueError("BF16 is not supported by the selected CUDA environment.")
-
-    model_config = ModelConfig(
-        model_dim=model_dim,
-        backbone_checkpoint=str(backbone_checkpoint.resolve()) if backbone_checkpoint is not None else None,
-        freeze_batch_norm=freeze_batch_norm
+    prefix = 'resume_' if experiment.resume_checkpoint is not None else ''
+    snapshot = asdict(experiment)
+    snapshot['train'] = asdict(trainer.train_config)
+    snapshot['world_size'] = trainer.world_size
+    snapshot['result_dir'] = str(Path(experiment.output_dir) / trainer.run_name)
+    (trainer.run_dir / f'{prefix}experiment.json').write_text(json.dumps(snapshot, indent=2) + '\n', encoding='utf-8')
+    (trainer.run_dir / 'scene_manifest.json').write_text(json.dumps(manifest.to_dict(), indent=2) + '\n', encoding='utf-8')
+    revision = subprocess.run(['git', 'rev-parse', 'HEAD'], capture_output=True, text=True, check=False)
+    status = subprocess.run(['git', 'status', '--short'], capture_output=True, text=True, check=False)
+    (trainer.run_dir / f'{prefix}source.json').write_text(
+        json.dumps({'revision': revision.stdout.strip(), 'status': status.stdout}, indent=2) + '\n',
+        encoding='utf-8'
     )
-    config = DataConfig(
-        dataroot=str(dataroot.resolve()),
-        history_frames=history_frames,
-        image_size=tuple(image_size),
-        batch_size=batch_size,
-        num_workers=num_workers,
-        pin_memory=device.type == 'cuda',
-        seed=seed
-    )
-    set_seed(config.seed, deterministic=False)
 
-    # Start from unmodified, installed keyframe images and nuScenes metadata.
-    # Download/extract the licensed dataset separately before this entry point.
-    if manifest is None:
-        scene_manifest = build_nuscenes_manifest(
-            dataroot=config.dataroot,
-            subset_size=subset_size,
-            validation_fraction=validation_fraction,
-            seed=config.seed
-        )
-    else:
-        scene_manifest = load_scene_split_manifest(manifest)
 
-    run_dir = output_dir / datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S_%fZ')
-    run_dir.mkdir(parents=True, exist_ok=False)
-    artifact_dir = log_dir / run_dir.name
-    artifact_dir.mkdir(parents=True, exist_ok=False)
-    manifest_path = save_scene_split_manifest(scene_manifest, artifact_dir / 'scene_manifest.json', overwrite=False)
-    config = replace(config, manifest_path=str(manifest_path.resolve()))
-    config.save(artifact_dir / 'data_config.json')
-    model_config.save(artifact_dir / 'model_config.json')
-    print(f"Indexing {len(scene_manifest.train_scenes)} training and {len(scene_manifest.validation_scenes)} validation scenes...", flush=True)
-    train_loader = build_nuscenes_dataloader(config, split='train')
-    validation_loader = build_nuscenes_dataloader(config, split='validation')
-    if not 0 <= example_index < len(train_loader.dataset):
-        raise ValueError(f"`example_index` must be between 0 and {len(train_loader.dataset) - 1}.")
+def main(
+    rank: int,
+    world_size: int,
+    config_path: Path,
+    checkpoint_path: Optional[Path] = None,
+    seed: Optional[int] = None,
+    device: Optional[str] = None,
+    init_method: str = 'env://',
+    estimate_only: bool = False,
+    skip_runtime_estimate: bool = False,
+    benchmark_warmup: int = 2,
+    benchmark_updates: int = 5,
+    benchmark_validation_batches: int = 8
+) -> None:
+    started = time.perf_counter()
+    # Load configurations and select this worker's device
+    experiment = _load_experiment(config_path, checkpoint_path, seed, device)
+    requested = experiment.device
+    if requested == 'auto':
+        requested = 'cuda' if torch.cuda.is_available() else 'cpu'
 
-    # The preview uses the same dataset transform and collator as training.
-    sample = train_loader.dataset[example_index]
-    preview_batch = train_loader.collate_fn([sample])
-
-    # Optional pipeline visualizations: comment out this block when extending training.
-    if not no_visualizations:
-        raw_dataset = copy.copy(train_loader.dataset)
-        raw_dataset.image_transform = None
-        raw_sample = raw_dataset[example_index]
-        figure = plot_raw_sample(raw_sample, savefig=run_dir / '01_raw.png', show=False)
-        plt.close(figure)
-        del raw_sample, raw_dataset
-
-        figure = plot_preprocessed_sample(
-            sample,
-            config,
-            savefig=run_dir / '02_preprocessed.png',
-            show=False
-        )
-        plt.close(figure)
-        figures = plot_model_batch(
-            preview_batch,
-            config,
-            savefig=run_dir / '03.png',
-            show=False
-        )
-        for figure in figures.values():
-            plt.close(figure)
-
-    # Actual shuffled training batch, including the configured physical batch size.
-    batch = move_batch_to_device(next(iter(train_loader)), device)
-    image_encoder = ImageEncoder(model_config).to(device)
-    image_encoder.eval()
+    device = torch.device(requested)
     if device.type == 'cuda':
-        torch.cuda.reset_peak_memory_stats(device)
+        if not torch.cuda.is_available():
+            raise RuntimeError("CUDA was requested but is unavailable.")
 
-    amp_dtype = torch.bfloat16 if precision == 'bf16' else torch.float16
-    with torch.inference_mode(), torch.autocast(device_type=device.type, dtype=amp_dtype, enabled=precision != 'fp32'):
-        features = image_encoder(batch['images'][:, -1])
-        if not all(torch.isfinite(level).all() for level in features):
-            raise RuntimeError("Non-finite image features.")
+        local_rank = int(os.environ.get('LOCAL_RANK', rank))
+        if world_size > 1 and device.index not in (None, local_rank):
+            raise ValueError("Use device='cuda' or 'auto' for DDP; each worker uses its local rank.")
 
-        # Optional feature preview: the same sample as the preceding pipeline figures.
-        if not no_visualizations:
-            preview_images = preview_batch['images'][:, -1].to(device)
-            preview_features = image_encoder(preview_images)
-            figure = plot_image_features(
-                images=preview_images,
-                features=preview_features,
-                config=config,
-                initialization=image_encoder.backbone.initialization['source'],
-                savefig=run_dir / '04_image_features.png',
-                show=False
-            )
-            plt.close(figure)
+        device = torch.device('cuda', local_rank if world_size > 1 else device.index or 0)
+        torch.cuda.set_device(device)
+    elif device.type == 'cpu':
+        experiment.train = replace(experiment.train, precision=experiment.cpu_precision, pin_memory=False)
+        experiment.data = replace(experiment.data, pin_memory=False)
+    else:
+        raise ValueError("Training supports CPU and CUDA devices.")
 
-    feature_summary = {
-        'backbone_initialization': image_encoder.backbone.initialization,
-        'fpn_initialization': 'scratch',
-        'fpn_strides': [16, 32, 64],
-        'feature_shapes': [list(level.shape) for level in features],
-        'feature_dtypes': [str(level.dtype) for level in features],
-        'precision': precision,
-        'seed': config.seed,
-        'deterministic_algorithms': torch.are_deterministic_algorithms_enabled(),
-        'torch_version': str(torch.__version__),
-        'mode': 'eval',
-        'peak_cuda_allocated_bytes': torch.cuda.max_memory_allocated(device) if device.type == 'cuda' else None,
-        'peak_cuda_reserved_bytes': torch.cuda.max_memory_reserved(device) if device.type == 'cuda' else None
-    }
-    (run_dir / 'feature_summary.json').write_text(json.dumps(feature_summary, indent=2) + '\n', encoding='utf-8')
-    summary = {
-        'train_samples': len(train_loader.dataset),
-        'validation_samples': len(validation_loader.dataset),
-        'preview_sample_token': sample['sample_token'],
-        'preview_scene_token': sample['scene_token'],
-        'preview_frame_tokens': sample['frame_sample_tokens'],
-        'batch_sample_tokens': batch['sample_tokens'],
-        'image_shape': list(batch['images'].shape),
-        'image_dtype': str(batch['images'].dtype),
-        'device': str(batch['images'].device),
-        'target_counts': [len(target['boxes']) for target in batch['targets']],
-        'box_encoding': config.box_encoding,
-        'image_encoder_forward': True,
-        'model_forward': False
-    }
-    (run_dir / 'batch_summary.json').write_text(json.dumps(summary, indent=2) + '\n', encoding='utf-8')
-    print(f"Ready: {len(train_loader.dataset)} train / {len(validation_loader.dataset)} validation keyframes.")
-    print(f"Batch images: `{list(batch['images'].shape)}`, {batch['images'].dtype}, {batch['images'].device}.")
-    print(f"Visualizations and results: {run_dir.resolve()}")
-    print(f"Run configuration: {artifact_dir.resolve()}")
-    print(f"FPN feature shapes: `{[list(level.shape) for level in features]}`.")
-    # This preview uses eval/inference mode. The trainer will call train() and
-    # recompute features with gradients for current frames; these tensors are diagnostics.
-    # Continue here with BEV attention, the detection head, criterion, and trainer.
-    # Use history masks to avoid recurrent updates for padded frames; keep geometry FP32.
+    try:
+        # Initialize multi-GPU processing and reproducibility settings
+        setup_ddp(rank, world_size, backend='nccl' if device.type == 'cuda' else 'gloo', init_method=init_method, timeout=timedelta(hours=2))
+        set_seed(experiment.train.seed, deterministic=False)
+        experiment.restore_scheduler_horizon()
+        data_config = experiment.data
+        model_config = experiment.model
+        train_config = experiment.train
+
+        if rank == 0:
+            print(f"Preparing {world_size} worker(s): loading metadata and model weights...", flush=True)
+
+        # Create datasets from the existing scene manifest
+        manifest = load_scene_split_manifest(data_config.manifest_path)
+        if len(manifest.train_scenes) != experiment.train_scenes or len(manifest.validation_scenes) != experiment.validation_scenes:
+            raise ValueError("Scene manifest counts differ from the YAML split; the manifest was not changed.")
+
+        dataset_options = {
+            'dataroot': data_config.dataroot,
+            'manifest': manifest,
+            'history_frames': data_config.history_frames,
+            'image_transform': ImagePreprocessor(data_config.image_size, data_config.mean, data_config.std),
+            'filter_empty_boxes': data_config.filter_empty_boxes
+        }
+        train_dataset = NuScenesDataset(split='train', **dataset_options)
+        val_dataset = NuScenesDataset(split='validation', **dataset_options)
+
+        # Initialize the model; rank zero loads weights before DDP broadcasts them
+        model = BEVFormer(model_config, initialize_backbone=experiment.resume_checkpoint is None and rank == 0)
+        if world_size > 1:
+            initialization = [model.image_encoder.backbone.initialization if rank == 0 else None]
+            dist.broadcast_object_list(initialization, src=0)
+            model.image_encoder.backbone.initialization = initialization[0]
+
+        # Initialize the trainer
+        trainer = BEVFormerTrainer(
+            model=model,
+            train_dataset=train_dataset,
+            val_dataset=val_dataset,
+            data_config=data_config,
+            config=train_config,
+            loss_config=experiment.loss,
+            device=device
+        )
+        trainer.outputs_dir = experiment.output_dir
+        set_seed(train_config.seed + rank, deterministic=False)
+
+        # Resume checkpoint if provided; incompatible state must fail before training
+        if experiment.resume_checkpoint is not None:
+            trainer.load_checkpoint(experiment.resume_checkpoint)
+
+        # Record the run and train the model
+        if rank == 0:
+            _save_run_artifacts(trainer, experiment, manifest)
+            effective_batch = trainer.batch_size * train_config.gradient_accumulation_steps * world_size
+            print(f"Run: {trainer.run_dir} | workers={world_size} | effective batch={effective_batch}", flush=True)
+            print(f"Per-rank batches/epoch: {len(trainer.train_loader)} | precision={train_config.precision}", flush=True)
+            print(f"Latest checkpoint: {trainer.checkpoint_path}", flush=True)
+
+        # Measure the real execution path before committing to the full run
+        if not skip_runtime_estimate:
+            if rank == 0:
+                print("Benchmarking training and validation; temporary updates will be restored.", flush=True)
+
+            estimate = estimate_training_runtime(trainer, benchmark_warmup, benchmark_updates, benchmark_validation_batches)
+            estimate['startup_and_probe_hours'] = (time.perf_counter() - started) / 3600
+            estimate['estimated_total_hours'] = estimate['estimated_remaining_hours'] + estimate['startup_and_probe_hours']
+            estimate['wall_time_budget_hours'] = experiment.wall_time_budget_hours
+            estimate['within_budget'] = None if experiment.wall_time_budget_hours is None else estimate['estimated_total_hours'] <= experiment.wall_time_budget_hours
+            trainer._write_json('runtime_estimate.json', estimate)
+            if rank == 0:
+                print(f"Runtime estimate | training={estimate['estimated_training_hours']:.2f}h | validation={estimate['estimated_validation_hours']:.2f}h | total={estimate['estimated_total_hours']:.2f}h", flush=True)
+                print(f"P90 training-time scenario: {estimate['p90_training_scenario_hours']:.2f}h plus startup; {estimate['remaining_optimizer_updates']:,} remaining updates.", flush=True)
+                if experiment.wall_time_budget_hours is not None:
+                    verdict = 'within' if estimate['within_budget'] else 'over'
+                    print(f"Allocation: {experiment.wall_time_budget_hours:g}h | estimate is {verdict} budget.", flush=True)
+
+                for entry in estimate['devices']:
+                    train_memory = entry['training']['peak_allocated_mib'] / 1024
+                    val_memory = entry['validation']['peak_allocated_mib'] / 1024
+                    print(f"Rank {entry['training']['rank']} peak allocated: training={train_memory:.2f} GiB, validation={val_memory:.2f} GiB (validation runs on rank 0).", flush=True)
+
+                print(estimate['limitations'], flush=True)
+                print(f"Runtime report: {trainer.run_dir / 'runtime_estimate.json'}", flush=True)
+
+            if estimate_only:
+                return
+
+        trainer.train()
+        if rank == 0:
+            print(f"Finished at optimizer update {trainer.optimizer_step}. Latest checkpoint: {trainer.checkpoint_path}", flush=True)
+
+    finally:
+        # Clean up distributed processing even when training fails
+        cleanup_ddp()
 
 
 if __name__ == '__main__':
+    # Parse and validate configuration before launching workers
     args = parse_args()
-    main(
-        dataroot=args.dataroot,
-        manifest=args.manifest,
-        output_dir=args.output_dir,
-        subset_size=args.subset_size,
-        validation_fraction=args.validation_fraction,
-        seed=args.seed,
-        image_size=args.image_size,
-        history_frames=args.history_frames,
-        batch_size=args.batch_size,
-        num_workers=args.num_workers,
-        device=args.device,
-        example_index=args.example_index,
-        no_visualizations=args.no_visualizations,
-        model_dim=args.model_dim,
-        backbone_checkpoint=args.backbone_checkpoint,
-        freeze_batch_norm=args.freeze_batch_norm,
-        precision=args.precision,
-        log_dir=args.log_dir
-    )
+    if min(args.benchmark_warmup, args.benchmark_updates, args.benchmark_validation_batches) < 1:
+        raise ValueError("Benchmark counts must be positive.")
+
+    experiment = _load_experiment(args.config_path, args.checkpoint_path, args.seed, args.device)
+    if args.check_config:
+        print(json.dumps(asdict(experiment), indent=2))
+    else:
+        # torchrun supplies ranks; direct execution spawns local workers
+        torchrun = 'RANK' in os.environ
+        requested_device = experiment.device
+        if requested_device == 'auto':
+            requested_device = 'cuda' if torch.cuda.is_available() else 'cpu'
+
+        selected_device = torch.device(requested_device)
+        default_workers = min(2, torch.cuda.device_count()) if selected_device.type == 'cuda' and selected_device.index is None else 1
+        world_size = int(os.environ['WORLD_SIZE']) if torchrun else args.num_processes or default_workers
+        if args.num_processes is not None and (args.num_processes < 1 or torchrun):
+            raise ValueError("--num-processes must be positive and is only used for direct Python launches.")
+        if selected_device.type == 'cuda' and (world_size < 1 or (not torchrun and world_size > torch.cuda.device_count())):
+            raise ValueError("Requested more CUDA workers than available GPUs.")
+        if world_size > 1 and selected_device.index is not None:
+            raise ValueError("Use device='cuda' with multiple workers; select GPUs through CUDA_VISIBLE_DEVICES.")
+
+        if world_size > 1 and not torchrun:
+            with TemporaryDirectory(prefix='bevformer-ddp-') as directory:
+                mp.spawn(
+                    main,
+                    args=(
+                        world_size,
+                        args.config_path,
+                        args.checkpoint_path,
+                        args.seed,
+                        args.device,
+                        (Path(directory) / 'rendezvous').as_uri(),
+                        args.estimate_only,
+                        args.skip_runtime_estimate,
+                        args.benchmark_warmup,
+                        args.benchmark_updates,
+                        args.benchmark_validation_batches
+                    ),
+                    nprocs=world_size,
+                    join=True
+                )
+        else:
+            main(
+                rank=int(os.environ['RANK']) if torchrun else 0,
+                world_size=world_size,
+                config_path=args.config_path,
+                checkpoint_path=args.checkpoint_path,
+                seed=args.seed,
+                device=args.device,
+                estimate_only=args.estimate_only,
+                skip_runtime_estimate=args.skip_runtime_estimate,
+                benchmark_warmup=args.benchmark_warmup,
+                benchmark_updates=args.benchmark_updates,
+                benchmark_validation_batches=args.benchmark_validation_batches
+            )

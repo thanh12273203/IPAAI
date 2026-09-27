@@ -2,6 +2,7 @@ from typing import Any, Dict
 
 import torch
 from torch import Tensor
+from torch.nn.parallel import DistributedDataParallel
 
 from ..models import BEVFormer
 
@@ -24,6 +25,8 @@ def temporal_detection_forward(model: BEVFormer, batch: Dict[str, Any]) -> Dict[
         execution uses evaluation mode and no gradients, without caching stale
         states across optimizer updates. Only current-frame features backpropagate.
     """
+    # History never enters the DDP reducer or its buffer-broadcast collectives.
+    history_model = model.module if isinstance(model, DistributedDataParallel) else model
     previous = None
     training = model.training
     model.eval()
@@ -38,7 +41,7 @@ def temporal_detection_forward(model: BEVFormer, batch: Dict[str, Any]) -> Dict[
             cache_enabled=False
         ):
             for frame in range(batch['images'].shape[1] - 1):
-                _, previous = model(
+                _, previous = history_model(
                     images=batch['images'][:, frame],
                     camera_from_ego=batch['camera_from_ego'][:, frame],
                     camera_intrinsics=batch['camera_intrinsics'][:, frame],

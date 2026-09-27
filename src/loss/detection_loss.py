@@ -26,7 +26,8 @@ class DetectionLoss(nn.Module):
     Unmatched queries have all-negative class targets. Regression supervises
     matched queries only. Each component divides by the number of matches,
     clamped to one; initialized distributed training uses the cross-rank mean
-    match count to remain consistent with DDP gradient averaging. Empty frames
+    match count to remain consistent with DDP gradient averaging. Evaluation
+    mode uses local counts and performs no distributed collectives. Empty frames
     retain classification supervision and a graph-connected zero box loss.
     Each intermediate decoder layer is independently assigned and supervised.
     All loss arithmetic runs in FP32; this is not nuScenes metric evaluation.
@@ -49,7 +50,7 @@ class DetectionLoss(nn.Module):
         class_targets = torch.zeros_like(logits)
         regression = boxes.sum() * 0
         normalizer = logits.new_tensor(sum(len(rows) for rows, _ in matches))
-        if dist.is_available() and dist.is_initialized():
+        if self.training and dist.is_available() and dist.is_initialized():
             dist.all_reduce(normalizer)
             normalizer /= dist.get_world_size()
 

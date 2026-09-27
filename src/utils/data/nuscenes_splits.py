@@ -155,7 +155,8 @@ def build_nuscenes_manifest(
     dataset_version: str = 'v1.0-trainval',
     subset_size: int = 200,
     validation_fraction: float = 0.1,
-    seed: int = 42
+    seed: int = 42,
+    official_split: bool = False
 ) -> SceneSplitManifest:
     """
     Build a manifest from installed trainval scene metadata and official splits.
@@ -171,12 +172,15 @@ def build_nuscenes_manifest(
     validation_fraction : float
         Fraction reserved for model validation within the selected subset.
     seed : int
-        Local selection and partition seed.
+        Local selection and partition seed; recorded but unused for official splits.
+    official_split : bool
+        Use all 700 official training scenes and 150 official validation scenes.
+        Subset size and validation fraction apply only when False.
 
     Returns
     -------
     SceneSplitManifest
-        Manifest excluding all official validation scenes.
+        Manifest using either the training subset or the full official split.
     """
     if dataset_version != 'v1.0-trainval':
         raise ValueError("Only dataset_version='v1.0-trainval' is supported.")
@@ -188,6 +192,29 @@ def build_nuscenes_manifest(
         raise ValueError(f"Invalid JSON scene metadata: {scene_path}") from error
 
     official_scenes = resolve_official_train_scenes(scene_records)
+    if official_split:
+        from nuscenes.utils.splits import create_splits_scenes
+
+        records = {record['name']: SceneReference(record['name'], record['token']) for record in scene_records}
+        validation_names = set(create_splits_scenes()['val'])
+        missing = validation_names.difference(records)
+        if missing:
+            raise ValueError(f"Missing official validation scenes in scene metadata: {sorted(missing)}.")
+
+        train = [SceneReference(**record) for record in official_scenes]
+        validation = [records[name] for name in sorted(validation_names)]
+        manifest = SceneSplitManifest(
+            dataset_version=dataset_version,
+            seed=seed,
+            subset_size=len(train) + len(validation),
+            validation_fraction=len(validation) / (len(train) + len(validation)),
+            selected_scenes=sorted(train + validation, key=lambda scene: scene.name),
+            train_scenes=train,
+            validation_scenes=validation
+        )
+        validate_scene_split_manifest(manifest)
+        return manifest
+
     return build_scene_split_manifest(
         official_scenes,
         dataset_version=dataset_version,
