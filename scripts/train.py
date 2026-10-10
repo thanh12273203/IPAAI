@@ -171,6 +171,7 @@ def main(
         if experiment.resume_checkpoint is not None:
             trainer.load_checkpoint(experiment.resume_checkpoint)
 
+        trainer.write_run_metadata()
         # Record the run and train the model
         if rank == 0:
             _save_run_artifacts(trainer, experiment, manifest)

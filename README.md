@@ -285,3 +285,56 @@ and CUDA checks skip when their requirements are unavailable; an explicitly
 configured invalid dataset path fails instead of silently skipping.
 
 See [AGENTS.md](AGENTS.md) for implementation contracts and coding conventions.
+
+### Side-by-side checkpoint video
+
+From the repository root, export the first validation scene using the latest full
+checkpoint found under the YAML experiment's logging directory:
+
+```bash
+venv/bin/python -m scripts.evaluate
+```
+
+The MP4 contains two synchronized six-camera mosaics: ground-truth 3D boxes on the
+left (solid lines), model predictions on the right (dashed lines). Both panels use
+the same class colors. Open the printed MP4 path in a video player; this headless
+export does not open a desktop window. Output defaults to
+`outputs/<experiment>/<run>/comparison-<timestamp>.mp4`, with an adjacent JSON
+containing checkpoint identity, resolved settings, timestamps, and sample tokens.
+
+```bash
+venv/bin/python -m scripts.evaluate \
+  --checkpoint-path logs/<experiment>/BEVFormer/checkpoints/<run>.pt \
+  --scene scene-0103 --max-frames 20 --score-threshold 0.3 \
+  --output-path outputs/comparison.mp4
+```
+
+Choose a scene from the checkpoint's validation manifest. Omit `--max-frames` for
+the complete scene. This uses annotated keyframes at 2 fps by default, not dense
+camera sweeps; `--fps` changes playback speed. Inference carries temporal BEV from
+the beginning of the scene. Ground truth follows the saved sensor-point and
+perception-range filters. This visualization does not calculate detection metrics.
+
+CPU FP32 inference with two CPU threads is the default, so existing training GPUs
+remain available. CPU export can be slow. Use `--device cuda:0` only on a GPU you
+have available for inference, or change `--cpu-threads`. Model and data settings
+come from the full checkpoint, not current YAML edits; bare `best/` weights lack
+this contract and are rejected. Use `--dataroot` if the dataset has moved.
+Existing output files are never overwritten. No training state is modified.
+
+For a synchronized BEV window on the left and the same six-camera prediction
+mosaic on the right, select the BEV layout:
+
+```bash
+venv/bin/python -m scripts.evaluate --layout bev-camera --device cuda:1
+```
+
+Use an available GPU index, or omit `--device` for CPU export. The left panel
+reuses `plot_detection_comparison`: ground truth is solid, predictions are dashed,
+class colors match the camera view, and an ego marker identifies the origin.
+Axes are current ego x/y in meters with equal scale and fixed perception bounds.
+Both panels use the same decoded predictions, confidence threshold, and sample
+token on each frame. The JSON sidecar records the selected layout. The original
+camera comparison remains available with `--layout comparison` (the default).
+For notebook still images, `plot_bev_camera_predictions` is exported from
+`src.utils.viz` and supports the standard `savefig` and `show` options.

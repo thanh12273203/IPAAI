@@ -174,7 +174,8 @@ class BEVFormerTrainer(Trainer):
         self._last_validation_step = -1
         self.history = {'scheduler_interval': self.scheduler_interval, 'validation': []}
         self.run_dir = Path(self.log_dir) / self.run_name
-        self.run_dir.mkdir(parents=True, exist_ok=True)
+        self._metadata_written = False
+        self._resumed = False
         self._contract = {
             'world_size': self.world_size,
             'model': asdict(model.config),
@@ -190,14 +191,31 @@ class BEVFormerTrainer(Trainer):
                 'cudnn_benchmark': torch.backends.cudnn.benchmark
             }
         }
-        self._write_json('config.json', self._contract)
-        self._write_json('environment.json', {
+
+    def write_run_metadata(self) -> None:
+        """
+        Persist metadata after the fresh or resumed run identity is resolved.
+
+        Notes
+        -----
+        Call on all ranks before exporting run artifacts. Training and checkpoint
+        loading call this automatically. Resume snapshots preserve the original
+        configuration and environment and record restored backbone provenance.
+        Repeated calls for the same initialized run do not rewrite the snapshots.
+        """
+        if self._metadata_written:
+            return
+
+        prefix = 'resume_' if self._resumed else ''
+        self._write_json(f'{prefix}config.json', self._contract)
+        self._write_json(f'{prefix}environment.json', {
             'torch_version': str(torch.__version__),
             'device': str(self.device),
             'world_size': self.world_size,
             'effective_batch_size': self.batch_size * self.train_config.gradient_accumulation_steps * self.world_size,
-            'backbone_initialization': model.image_encoder.backbone.initialization
+            'backbone_initialization': self.model_module.image_encoder.backbone.initialization
         })
+        self._metadata_written = True
 
     def _get_next_run_index(self) -> str:
         return self._on_rank_zero(lambda: datetime.now().strftime('%Y%m%d-%H%M%S-%f'))
@@ -317,7 +335,11 @@ class BEVFormerTrainer(Trainer):
             _restore_rng(rng)
 
     def _write_json(self, name: str, data: Dict[str, Any]) -> None:
-        self._on_rank_zero(lambda: (self.run_dir / name).write_text(json.dumps(data, indent=2, allow_nan=False) + '\n', encoding='utf-8'))
+        def write() -> None:
+            self.run_dir.mkdir(parents=True, exist_ok=True)
+            (self.run_dir / name).write_text(json.dumps(data, indent=2, allow_nan=False) + '\n', encoding='utf-8')
+
+        self._on_rank_zero(write)
 
     def _memory(self) -> Dict[str, float]:
         if self.device.type != 'cuda':
@@ -548,6 +570,7 @@ class BEVFormerTrainer(Trainer):
             return self._train_impl()
 
     def _train_impl(self) -> Tuple[Dict[str, Any], nn.Module]:
+        self.write_run_metadata()
         if self._limit_reached():
             return self.history, self.model
         if self.device.type == 'cuda':
@@ -711,6 +734,7 @@ class BEVFormerTrainer(Trainer):
         if self._window_count:
             raise RuntimeError("Checkpointing requires a completed accumulation window.")
 
+        self.write_run_metadata()
         local_state = {
             'rng': _rng_state(),
             'epoch_totals': self._epoch_totals,
@@ -804,9 +828,7 @@ class BEVFormerTrainer(Trainer):
 
         self._set_logging_paths(state['run_name'])
         self.run_dir = Path(self.log_dir) / self.run_name
-        self.run_dir.mkdir(parents=True, exist_ok=True)
         self._log_header_written = Path(self.logging_path).exists()
-        self._write_json('resume_config.json', self._contract)
         rank_state = state.get('rank_states', [state])[self.rank]
         if self._batch_offset:
             self._epoch_totals = rank_state['epoch_totals']
@@ -817,3 +839,6 @@ class BEVFormerTrainer(Trainer):
                     buffer.copy_(rank_state['buffers'][name])
 
         _restore_rng(rank_state['rng'])
+        self._resumed = True
+        self._metadata_written = False
+        self.write_run_metadata()

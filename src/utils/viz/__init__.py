@@ -1,5 +1,6 @@
 
 from .boxes import (
+    _box_colors,
     plot_bev_boxes,
     plot_camera_boxes,
     plot_detection_comparison
@@ -11,3 +12,4 @@ from .example import (
     plot_raw_sample
 )
 from .geometry import plot_bev_alignment, plot_bev_features, plot_camera_reference_points
+from .video import _bev_camera_frame, _comparison_frame, plot_bev_camera_predictions

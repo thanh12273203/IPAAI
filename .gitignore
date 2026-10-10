@@ -10,3 +10,7 @@ venv/*
 AGENTS.md
 *copy*
 /logs/pretrained/
+/logs/**/*.pt
+/logs/**/*.json
+/logs/**/*.jsonl
+/outputs/**/*.json

@@ -3,11 +3,12 @@ import os
 import pickle
 import subprocess
 import sys
-from dataclasses import replace
+from dataclasses import asdict, replace
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Callable, Dict, List, Tuple
 
+import cv2
 import pytest
 from PIL import Image
 from nuscenes.utils.splits import create_splits_scenes
@@ -15,8 +16,9 @@ from nuscenes.utils.splits import create_splits_scenes
 import torch
 from torch.utils.data import Dataset
 
-from src.configs import DataConfig
+from src.configs import DataConfig, ModelConfig
 from src.engine import select_overfit_samples, select_overfit_scene
+from src.models import BEVFormer
 from src.utils.data import (
     CAMERA_CHANNELS,
     DETECTION_CLASSES,
@@ -1027,12 +1029,15 @@ def test_yaml_training_cli_and_resume(dataset_files: Tuple, launcher: str, devic
     horizon = state['contract']['train']['scheduler']['kwargs']['total_steps']
     payload['train']['max_optimizer_steps'] = 2
     config_path.write_text(yaml.safe_dump(payload))
+    run_directories = {path.parent for path in (root / 'logs').glob('BEVFormer/*/config.json')}
     result = subprocess.run(command + [resume_option, str(checkpoints[0])], cwd=repo, env=environment, capture_output=True, text=True, timeout=120)
     assert result.returncode == 0, result.stdout + result.stderr
     resumed = torch.load(checkpoints[0], weights_only=True)
     assert resumed['optimizer_step'] == 2
     assert resumed['contract']['train']['scheduler']['kwargs']['total_steps'] == horizon
     assert (run / 'resume_experiment.json').exists()
+    assert (run / 'resume_environment.json').exists()
+    assert {path.parent for path in (root / 'logs').glob('BEVFormer/*/config.json')} == run_directories
     assert not (root / 'outputs').exists()
 
 
@@ -1060,3 +1065,66 @@ def test_full_official_manifest_and_cli(tmp_path: Path, scene_table: List[Dict[s
     path.write_text(json.dumps(scene_table[:-1]))
     with pytest.raises(ValueError, match='Missing official validation'):
         build_nuscenes_manifest(tmp_path, official_split=True)
+
+
+@pytest.mark.parametrize('layout', ['comparison', 'bev-camera'])
+def test_video_evaluation_cli_uses_checkpoint_and_exports_synchronized_frames(dataset_files: Tuple, layout: str) -> None:
+    root, manifest, _ = dataset_files
+    manifest = replace(manifest, train_scenes=manifest.selected_scenes[1:], validation_scenes=manifest.selected_scenes[:1])
+    model_config = ModelConfig(
+        backbone='resnet18',
+        model_dim=16,
+        bev_shape=(4, 4),
+        num_object_queries=4,
+        num_encoder_layers=1,
+        num_decoder_layers=1,
+        ffn_dim=32,
+        decoder_ffn_dim=32
+    )
+    data_config = DataConfig(dataroot=str(root), image_size=(32, 32), history_frames=3)
+    model = BEVFormer(model_config, initialize_backbone=False)
+    checkpoint = root / 'checkpoint.pt'
+    torch.save(
+        {
+            'format': 'bevformer_trainer_v1',
+            'model_state_dict': model.state_dict(),
+            'optimizer_step': 42,
+            'contract': {
+                'model': asdict(model_config),
+                'data': asdict(data_config),
+                'val_dataset': {'manifest': manifest.to_dict()}
+            }
+        },
+        checkpoint
+    )
+    output = root / 'comparison.mp4'
+    repo = Path(__file__).resolve().parents[1]
+    command = [
+        sys.executable, '-m', 'scripts.evaluate', '--checkpoint', str(checkpoint),
+        '--output', str(output), '--max-frames', '2', '--score-threshold', '1', '--cpu-threads', '1',
+        '--layout', layout
+    ]
+    environment = {**os.environ, 'CUDA_VISIBLE_DEVICES': '', 'PYTHONPATH': str(repo), 'OMP_NUM_THREADS': '1'}
+    result = subprocess.run(command, cwd=repo, env=environment, capture_output=True, text=True, timeout=90)
+    assert result.returncode == 0, result.stdout + result.stderr
+    report = json.loads(output.with_suffix('.json').read_text())
+    assert report['optimizer_step'] == 42
+    assert report['layout'] == layout
+    assert report['model']['bev_shape'] == [4, 4]
+    assert report['data']['history_frames'] == 0
+    assert [frame['sample_token'] for frame in report['frames']] == ['scene-0-0', 'scene-0-1']
+    assert all(frame['prediction_count'] == 0 for frame in report['frames'])
+    capture = cv2.VideoCapture(str(output))
+    try:
+        assert capture.get(cv2.CAP_PROP_FPS) == 2
+        assert int(capture.get(cv2.CAP_PROP_FRAME_COUNT)) == 2
+        for _ in range(2):
+            ok, image = capture.read()
+            assert ok and image.shape[1] == 1920
+
+        assert not capture.read()[0]
+    finally:
+        capture.release()
+
+    repeated = subprocess.run(command, cwd=repo, env=environment, capture_output=True, text=True, timeout=30)
+    assert repeated.returncode != 0 and "Output already exists" in repeated.stderr

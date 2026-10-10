@@ -1,7 +1,9 @@
 from pathlib import Path
 from typing import Callable
 
+import cv2
 import matplotlib.pyplot as plt
+import numpy as np
 import pytest
 
 import torch
@@ -9,7 +11,13 @@ import torch
 from src.configs import DataConfig, ModelConfig
 from src.models import ImageEncoder
 from src.utils.data import bevformer_collate_fn
-from src.utils.viz import plot_bev_alignment, plot_camera_reference_points
+from src.utils.viz import (
+    _bev_camera_frame,
+    _comparison_frame,
+    plot_bev_alignment,
+    plot_bev_camera_predictions,
+    plot_camera_reference_points
+)
 
 
 # Batching
@@ -158,3 +166,40 @@ def test_class_colors_and_pca_features_preserve_information() -> None:
     finally:
         for item in (bev, camera, figure):
             plt.close(item)
+
+
+def test_video_frame_projects_boxes_on_synchronized_camera_panels(tmp_path: Path) -> None:
+    config = DataConfig(image_size=(180, 320), mean=(0, 0, 0), std=(1, 1, 1), history_frames=0)
+    boxes = torch.tensor([[0., 0., 10., 2., 4., 2., 0.]])
+    labels = torch.tensor([0])
+    target = {'boxes': boxes, 'labels': labels, 'rotations_ego': torch.eye(3)[None]}
+    prediction = {'boxes': boxes.clone(), 'labels': labels.clone(), 'scores': torch.tensor([0.9])}
+    images = torch.full((1, 1, 6, 3, 180, 320), 0.15)
+    batch = {
+        'images': images,
+        'targets': [target],
+        'camera_from_ego': torch.eye(4).expand(1, 1, 6, 4, 4),
+        'camera_intrinsics': torch.tensor([[100., 0., 160.], [0., 100., 90.], [0., 0., 1.]]).expand(1, 1, 6, 3, 3)
+    }
+    frame = _comparison_frame(batch, prediction, config, "Synthetic projection check | frame 1/2", 0.3)
+    assert frame.shape == (578, 1920, 3)
+    left, right = frame[100:280, :320], frame[100:280, 960:1280]
+    left_colored = np.ptp(left.astype(int), axis=-1) > 30
+    right_colored = np.ptp(right.astype(int), axis=-1) > 30
+    assert left_colored.sum() > right_colored.sum() > 0
+    assert np.array_equal(left[0, 10], right[0, 10])
+    assert torch.equal(images, batch['images'])
+    assert cv2.imwrite(str(tmp_path / 'comparison.png'), frame)
+    bev_frame = _bev_camera_frame(batch, prediction, config, "Synthetic projection check | frame 1/2", 0.3)
+    assert np.array_equal(bev_frame[:, 960:], frame[:, 960:])
+    assert not np.array_equal(bev_frame[40:508, :960], frame[40:508, :960])
+    assert cv2.imwrite(str(tmp_path / 'bev-camera.png'), bev_frame)
+    before = set(plt.get_fignums())
+    figure = plot_bev_camera_predictions(batch, prediction, config, show=False)
+    try:
+        assert len(figure.axes) == 1
+        assert len(set(plt.get_fignums()) - before) == 1
+    finally:
+        plt.close(figure)
+
+    assert set(plt.get_fignums()) == before

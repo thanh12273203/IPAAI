@@ -561,6 +561,31 @@ def _trainer(path: Path, **kwargs: Any) -> AnalyticTrainer:
     )
 
 
+def test_resume_metadata_uses_restored_run_and_backbone(tmp_path: Path) -> None:
+    trainer = _trainer(tmp_path)
+    assert not trainer.run_dir.exists()
+    initialization = {'source': 'imagenet', 'architecture': 'resnet50', 'weights': 'IMAGENET1K_V1', 'sha256': 'test-digest'}
+    trainer.model_module.image_encoder.backbone.initialization = initialization
+    trainer.train()
+    original_config = (trainer.run_dir / 'config.json').read_bytes()
+    original_environment = (trainer.run_dir / 'environment.json').read_bytes()
+    resumed = _trainer(tmp_path)
+    temporary_run = resumed.run_dir
+    assert not temporary_run.exists()
+    resumed.model_module.image_encoder.backbone.initialization = {'source': 'scratch'}
+    resumed.load_checkpoint(trainer.checkpoint_path)
+    assert resumed.run_dir == trainer.run_dir
+    assert not temporary_run.exists()
+    assert (trainer.run_dir / 'config.json').read_bytes() == original_config
+    assert (trainer.run_dir / 'environment.json').read_bytes() == original_environment
+    environment_path = resumed.run_dir / 'resume_environment.json'
+    assert json.loads(environment_path.read_text())['backbone_initialization'] == initialization
+    assert json.loads((resumed.run_dir / 'resume_config.json').read_text()) == json.loads(original_config)
+    modified = environment_path.stat().st_mtime_ns
+    resumed.write_run_metadata()
+    assert environment_path.stat().st_mtime_ns == modified
+
+
 def test_partial_accumulation_is_mean_not_underweighted(tmp_path: Path) -> None:
     trainer = _trainer(tmp_path, gradient_accumulation_steps=2)
     assert isinstance(trainer, Trainer)
@@ -1416,8 +1441,8 @@ def test_training_yaml_validation_and_cli(tmp_path: Path) -> None:
     resolved = json.loads(result.stdout)
     assert resolved['train']['precision'] == 'fp16'
     assert resolved['train']['seed'] == resolved['data']['seed'] == 17
-    assert resolved['data']['image_size'] == [900, 1600]
-    assert resolved['model']['bev_shape'] == [200, 200]
+    assert resolved['data']['image_size'] == list(experiment.data.image_size)
+    assert resolved['model']['bev_shape'] == list(experiment.model.bev_shape)
     assert resolved['train']['validate_at_epoch_end']
     payload = yaml.safe_load(config.read_text())
     payload['experiment']['typo'] = 1

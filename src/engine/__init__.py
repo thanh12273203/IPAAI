@@ -9,3 +9,4 @@ from .overfit import (
     select_overfit_samples,
     select_overfit_scene
 )
+from .evaluator import export_comparison_video
