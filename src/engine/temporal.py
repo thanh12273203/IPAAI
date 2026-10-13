@@ -1,13 +1,15 @@
-from typing import Any, Dict
+from dataclasses import dataclass
+from typing import Dict
 
 import torch
 from torch import Tensor
 from torch.nn.parallel import DistributedDataParallel
 
 from ..models import BEVFormer
+from ..contracts import BEVBatch
 
 
-def temporal_detection_forward(model: BEVFormer, batch: Dict[str, Any]) -> Dict[str, Tensor]:
+def temporal_detection_forward(model: BEVFormer, batch: BEVBatch) -> Dict[str, Tensor]:
     """
     Rebuild historical BEV without gradients, then predict the current frame.
 
@@ -15,7 +17,7 @@ def temporal_detection_forward(model: BEVFormer, batch: Dict[str, Any]) -> Dict[
     ----------
     model : BEVFormer
         Model on the batch device; its current train/eval mode is restored.
-    batch : Dict[str, Any]
+    batch : BEVBatch
         Collated temporal batch with images, calibration, poses and reset masks.
 
     Returns
@@ -85,23 +87,24 @@ class TemporalBEVState:
         self.token = None
         self.timestamp = None
         self.finished_scenes = set()
+        self._revision = 0
 
-    @torch.no_grad()
-    def forward(self, model: BEVFormer, batch: Dict[str, Any]) -> Dict[str, Tensor]:
+    def candidate(self, model: BEVFormer, batch: BEVBatch) -> 'TemporalBEVCandidate':
         """
-        Predict the current frame and commit its BEV for the next frame.
+        Evaluate an observation without changing committed temporal memory.
 
         Parameters
         ----------
         model : BEVFormer
-            Evaluation-mode model on the batch device.
-        batch : Dict[str, Any]
-            One target with temporal image/calibration axes and timestamps.
+            Evaluation-mode model. The caller controls gradients and precision.
+        batch : BEVBatch
+            One chronological target with temporal image/calibration axes.
 
         Returns
         -------
-        Dict[str, Tensor]
-            Current detections and BEV features without an autograd graph.
+        TemporalBEVCandidate
+            Predictions and proposed state. Repeated trials use the same detached
+            history until `commit` is called. Only current inputs retain gradients.
         """
         if model.training:
             raise ValueError("Chronological inference requires evaluation mode.")
@@ -110,32 +113,95 @@ class TemporalBEVState:
 
         scene = batch['scene_tokens'][0]
         timestamp = int(batch['timestamps'][0, -1])
-        if scene != self.scene:
+        reset = scene != self.scene
+        if reset:
             if scene in self.finished_scenes:
                 raise ValueError("Chronological inference cannot revisit a completed scene.")
-            if self.scene is not None:
-                self.finished_scenes.add(self.scene)
-
-            self.bev = None
-            self.pose = None
         elif timestamp <= self.timestamp:
             raise ValueError("Scene timestamps must increase strictly during inference.")
         elif 'previous_sample_token' in batch and batch['previous_sample_token'][0] != self.token:
-            self.bev = None
-            self.pose = None
+            reset = True
 
-        pose = batch['ego_to_global'][:, -1]
+        # Copies isolate committed memory and turn inference tensors into tensors
+        # usable by autograd when ordinary inference precedes an attack.
+        previous = None if reset or self.bev is None else self.bev.detach().clone()
+        previous_pose = None if reset or self.pose is None else self.pose.detach().clone()
+        pose = batch['ego_to_global'][:, -1].detach().clone()
         output, bev = model(
             images=batch['images'][:, -1],
             camera_from_ego=batch['camera_from_ego'][:, -1],
             camera_intrinsics=batch['camera_intrinsics'][:, -1],
-            previous_bev=self.bev,
-            previous_ego_to_global=self.pose,
+            previous_bev=previous,
+            previous_ego_to_global=previous_pose,
             current_ego_to_global=pose
         )
-        self.bev = bev.detach()
-        self.pose = pose.detach()
-        self.scene = scene
-        self.timestamp = timestamp
-        self.token = batch['sample_tokens'][0]
-        return output
+        return TemporalBEVCandidate(output, bev, pose, scene, batch['sample_tokens'][0], timestamp, self, self._revision)
+
+    def commit(self, candidate: 'TemporalBEVCandidate') -> None:
+        """
+        Commit the chosen candidate once, detaching its state from autograd.
+
+        Parameters
+        ----------
+        candidate : TemporalBEVCandidate
+            Result from this state's current revision. Candidates from another
+            state or an earlier revision are rejected without modifying memory.
+        """
+        if candidate.owner is not self or candidate.revision != self._revision:
+            raise ValueError("Cannot commit a stale candidate or a candidate from another temporal state.")
+
+        bev = candidate.bev.detach().clone()
+        pose = candidate.pose.detach().clone()
+        if self.scene is not None and candidate.scene != self.scene:
+            self.finished_scenes.add(self.scene)
+
+        self.bev = bev
+        self.pose = pose
+        self.scene = candidate.scene
+        self.timestamp = candidate.timestamp
+        self.token = candidate.token
+        self._revision += 1
+
+    @torch.no_grad()
+    def forward(self, model: BEVFormer, batch: BEVBatch) -> Dict[str, Tensor]:
+        """
+        Predict and commit one chronological observation without gradients.
+
+        Parameters
+        ----------
+        model : BEVFormer
+            Evaluation-mode model on the batch device.
+        batch : BEVBatch
+            One target with temporal image/calibration axes and timestamps.
+
+        Returns
+        -------
+        Dict[str, Tensor]
+            Current predictions. For gradient-based trials, use `candidate`
+            followed by `commit` only after choosing the final observation.
+        """
+        candidate = self.candidate(model, batch)
+        self.commit(candidate)
+        return candidate.output
+
+
+@dataclass(frozen=True)
+class TemporalBEVCandidate:
+    """
+    Proposed current-frame predictions and temporal state awaiting commitment.
+
+    Notes
+    -----
+    Construct through `TemporalBEVState.candidate`. `output` and `bev` retain
+    the caller's autograd graph; `pose` is detached. `owner` and `revision`
+    identify the originating state version. Do not mutate candidate tensors.
+    """
+
+    output: Dict[str, Tensor]
+    bev: Tensor
+    pose: Tensor
+    scene: str
+    token: str
+    timestamp: int
+    owner: TemporalBEVState
+    revision: int

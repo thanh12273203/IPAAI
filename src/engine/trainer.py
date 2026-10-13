@@ -4,6 +4,7 @@ import signal
 import threading
 from contextlib import contextmanager
 from datetime import datetime
+from types import FrameType
 from typing import Any, Callable, Dict, Generator, List, Optional, Tuple, Union
 
 import numpy as np
@@ -713,7 +714,7 @@ class Trainer:
         previous_handler = None
         installed = threading.current_thread() is threading.main_thread()
 
-        def handle_interrupt(signum: int, frame: Any) -> None:
+        def handle_interrupt(signum: int, frame: Optional[FrameType]) -> None:
             if self._stop_requested:
                 raise KeyboardInterrupt
 
@@ -730,7 +731,6 @@ class Trainer:
                     print(f"Training stopped. Resume checkpoint: {self.checkpoint_path}", flush=True)
                 else:
                     print("Training stopped; checkpoint saving is disabled (`save_ckpt=False`).", flush=True)
-
         finally:
             if installed:
                 signal.signal(signal.SIGINT, previous_handler)
@@ -779,10 +779,10 @@ class Trainer:
                 )
             else:
                 class _NoOpBar:
-                    def set_postfix(self, *args: Any, **kwargs: Any) -> None:
+                    def set_postfix(self, *args: object, **kwargs: object) -> None:
                         pass
 
-                    def update(self, *args: Any, **kwargs: Any) -> None:
+                    def update(self, *args: object, **kwargs: object) -> None:
                         pass
 
                 global_bar = _NoOpBar()

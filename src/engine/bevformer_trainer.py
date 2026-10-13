@@ -8,24 +8,28 @@ from dataclasses import asdict, replace
 from datetime import datetime
 from functools import partial
 from pathlib import Path
-from typing import Any, Callable, Dict, Iterator, Optional, Tuple, Union
+from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple, TypeVar, Union, cast
 
 import numpy as np
 from tqdm.auto import tqdm
 
 import torch
 import torch.distributed as dist
-from torch import nn
+from torch import Tensor, nn
 from torch.utils.data import DataLoader, Dataset, Sampler, Subset
 from torch.utils.data.distributed import DistributedSampler
 
 from .temporal import TemporalBEVState, temporal_detection_forward
 from .trainer import Trainer
 from ..configs import BEVFormerTrainConfig, DataConfig, LossConfig
+from ..contracts import BEVBatch
 from ..loss import DetectionLoss
 from ..models import BEVFormer
 from ..utils.data import NuScenesDataset, bevformer_collate_fn
 from ..utils.metrics import NuScenesDetectionMetrics
+
+
+_Result = TypeVar('_Result')
 
 
 def _rng_state() -> Dict[str, Any]:
@@ -121,7 +125,11 @@ class BEVFormerTrainer(Trainer):
         world_size = dist.get_world_size() if dist.is_initialized() else 1
         scheduler = self.train_config.scheduler
         if scheduler is not None and scheduler.get('name') == 'warmup_cosine_lr' and scheduler.get('kwargs', {}).get('total_steps') is None:
-            updates_per_epoch = math.ceil(math.ceil(math.ceil(len(train_dataset) / world_size) / self.train_config.batch_size) / self.train_config.gradient_accumulation_steps)
+            updates_per_epoch = math.ceil(
+                math.ceil(
+                    math.ceil(len(train_dataset) / world_size) / self.train_config.batch_size
+                ) / self.train_config.gradient_accumulation_steps
+            )
             total_steps = updates_per_epoch * self.train_config.num_epochs
             if self.train_config.max_optimizer_steps is not None:
                 total_steps = min(total_steps, self.train_config.max_optimizer_steps)
@@ -220,11 +228,11 @@ class BEVFormerTrainer(Trainer):
     def _get_next_run_index(self) -> str:
         return self._on_rank_zero(lambda: datetime.now().strftime('%Y%m%d-%H%M%S-%f'))
 
-    def _on_rank_zero(self, action: Callable[[], Any]) -> Any:
+    def _on_rank_zero(self, action: Callable[[], _Result]) -> _Result:
         if not self._is_distributed:
             return action()
 
-        payload = [None, None]
+        payload = cast(List[object], [None, None])
         if self.rank == 0:
             try:
                 payload[0] = action()
@@ -235,7 +243,7 @@ class BEVFormerTrainer(Trainer):
         if payload[1] is not None:
             raise RuntimeError(f"Rank-zero operation failed: {payload[1]}")
 
-        return payload[0]
+        return cast(_Result, payload[0])
 
     def _resolve_device(self, device: Optional[Union[torch.device, int]]) -> torch.device:
         if torch.cuda.is_available() and (device is None or torch.device(device).type == 'cuda'):
@@ -318,7 +326,7 @@ class BEVFormerTrainer(Trainer):
             enabled=precision != 'fp32'
         )
 
-    def _train_iterator(self) -> Iterator[Dict[str, Any]]:
+    def _train_iterator(self) -> Iterator[BEVBatch]:
         # Recreate this epoch's order; replayed reads must not consume model RNG.
         rng = _rng_state()
         try:
@@ -350,7 +358,7 @@ class BEVFormerTrainer(Trainer):
             'peak_reserved_mib': torch.cuda.max_memory_reserved(self.device) / 2 ** 20
         }
 
-    def _backward_batch(self, batch: Dict[str, Any], boundary: bool) -> Dict[str, Any]:
+    def _backward_batch(self, batch: BEVBatch, boundary: bool) -> Dict[str, Tensor]:
         sync = self.model.no_sync() if self._is_distributed and not boundary else nullcontext()
         with sync:
             with self._autocast():

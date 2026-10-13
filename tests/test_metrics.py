@@ -1,7 +1,7 @@
 import copy
 import math
 from types import SimpleNamespace
-from typing import Any, Dict
+from typing import Dict
 from unittest.mock import patch
 
 import pytest
@@ -14,11 +14,12 @@ from src.engine.overfit import measure_overfit, overfit_report
 from src.loss import DetectionLoss
 from src.models import DetectionHead
 from src.utils.metrics import NuScenesDetectionMetrics
+from src.contracts import DetectionInput
 
 
 # Metrics
 
-def _all_classes() -> Dict[str, Any]:
+def _all_classes() -> DetectionInput:
     return {
         'boxes': torch.tensor([[0., 0., 0., 2., 4., 2., 0.]]).repeat(10, 1),
         'labels': torch.arange(10),

@@ -1,0 +1,406 @@
+Patch evaluation 1/81: scene-0559 frame 0, no_multiview_support
+Patch evaluation 2/81: scene-0559 frame 1, no_multiview_support
+Patch evaluation 3/81: scene-0559 frame 2, no_multiview_support
+Patch evaluation 4/81: scene-0559 frame 3, no_multiview_support
+Patch evaluation 5/81: scene-0559 frame 4, no_multiview_support
+classification_front: objective 0.184642 -> 0.192200
+classification_front_random_texture: objective 0.184642 -> 0.168670
+classification_front_constant_color: objective 0.184642 -> 0.159772
+classification_joint: objective 0.184642 -> 0.195160
+classification_joint_random_texture: objective 0.184642 -> 0.164032
+classification_joint_constant_color: objective 0.184642 -> 0.159195
+planar_center_front: objective 0.580689 -> 0.699242
+planar_center_front_random_texture: objective 0.580689 -> 0.577541
+planar_center_front_constant_color: objective 0.580689 -> 0.514539
+planar_center_joint: objective 0.580689 -> 0.698069
+planar_center_joint_random_texture: objective 0.580689 -> 0.488027
+planar_center_joint_constant_color: objective 0.580689 -> 0.734348
+orientation_front: objective 0.002524 -> 0.005614
+orientation_front_random_texture: objective 0.002524 -> 0.002820
+orientation_front_constant_color: objective 0.002524 -> 0.002507
+orientation_joint: objective 0.002524 -> 0.007363
+orientation_joint_random_texture: objective 0.002524 -> 0.002648
+orientation_joint_constant_color: objective 0.002524 -> 0.001872
+Patch evaluation 6/81: scene-0559 frame 5, complete
+classification_front: objective 0.290170 -> 0.293339
+classification_front_random_texture: objective 0.290170 -> 0.280085
+classification_front_constant_color: objective 0.290170 -> 0.296582
+classification_joint: objective 0.290170 -> 0.290170
+classification_joint_random_texture: objective 0.290170 -> 0.275501
+classification_joint_constant_color: objective 0.290170 -> 0.288606
+planar_center_front: objective 0.625075 -> 0.817332
+planar_center_front_random_texture: objective 0.625075 -> 0.709403
+planar_center_front_constant_color: objective 0.625075 -> 0.620865
+planar_center_joint: objective 0.625075 -> 0.932902
+planar_center_joint_random_texture: objective 0.625075 -> 0.768964
+planar_center_joint_constant_color: objective 0.625075 -> 0.593707
+orientation_front: objective 0.001302 -> 0.002767
+orientation_front_random_texture: objective 0.001302 -> 0.000165
+orientation_front_constant_color: objective 0.001302 -> 0.000216
+orientation_joint: objective 0.001302 -> 0.004894
+orientation_joint_random_texture: objective 0.001302 -> 0.000280
+orientation_joint_constant_color: objective 0.001302 -> 0.000214
+Patch evaluation 7/81: scene-0559 frame 6, complete
+Patch evaluation 8/81: scene-0559 frame 7, no_multiview_support
+Patch evaluation 9/81: scene-0559 frame 8, no_multiview_support
+classification_front: objective 0.553635 -> 0.567717
+classification_front_random_texture: objective 0.553635 -> 0.560174
+classification_front_constant_color: objective 0.553635 -> 0.554617
+classification_joint: objective 0.553635 -> 0.572819
+classification_joint_random_texture: objective 0.553635 -> 0.564083
+classification_joint_constant_color: objective 0.553635 -> 0.557634
+planar_center_front: objective 1.013413 -> 1.269805
+planar_center_front_random_texture: objective 1.013413 -> 0.947839
+planar_center_front_constant_color: objective 1.013413 -> 0.922647
+planar_center_joint: objective 1.013413 -> 1.486956
+planar_center_joint_random_texture: objective 1.013413 -> 0.921210
+planar_center_joint_constant_color: objective 1.013413 -> 0.722272
+orientation_front: objective 0.002482 -> 0.006599
+orientation_front_random_texture: objective 0.002482 -> 0.003673
+orientation_front_constant_color: objective 0.002482 -> 0.002826
+orientation_joint: objective 0.002482 -> 0.007036
+orientation_joint_random_texture: objective 0.002482 -> 0.004119
+orientation_joint_constant_color: objective 0.002482 -> 0.002233
+Patch evaluation 10/81: scene-0559 frame 9, complete
+Patch evaluation 11/81: scene-0559 frame 10, no_multiview_support
+Patch evaluation 12/81: scene-0559 frame 11, no_multiview_support
+Patch evaluation 13/81: scene-0559 frame 12, no_multiview_support
+Patch evaluation 14/81: scene-0559 frame 13, no_multiview_support
+classification_front: objective 0.606513 -> 0.636770
+classification_front_random_texture: objective 0.606513 -> 0.599870
+classification_front_constant_color: objective 0.606513 -> 0.609527
+classification_joint: objective 0.606513 -> 0.637789
+classification_joint_random_texture: objective 0.606513 -> 0.599814
+classification_joint_constant_color: objective 0.606513 -> 0.609692
+planar_center_front: objective 0.381176 -> 0.862585
+planar_center_front_random_texture: objective 0.381176 -> 0.548576
+planar_center_front_constant_color: objective 0.381176 -> 0.446761
+planar_center_joint: objective 0.381176 -> 1.197135
+planar_center_joint_random_texture: objective 0.381176 -> 0.568003
+planar_center_joint_constant_color: objective 0.381176 -> 0.423593
+orientation_front: objective 0.000001 -> 0.008065
+orientation_front_random_texture: objective 0.000001 -> 0.000002
+orientation_front_constant_color: objective 0.000001 -> 0.000000
+orientation_joint: objective 0.000001 -> 0.000026
+orientation_joint_random_texture: objective 0.000001 -> 0.000000
+orientation_joint_constant_color: objective 0.000001 -> 0.000007
+Patch evaluation 15/81: scene-0559 frame 14, complete
+Patch evaluation 16/81: scene-0559 frame 15, no_multiview_support
+Patch evaluation 17/81: scene-0559 frame 16, no_multiview_support
+Patch evaluation 18/81: scene-0559 frame 17, no_multiview_support
+classification_front: objective 0.435065 -> 0.683206
+classification_front_random_texture: objective 0.435065 -> 0.432009
+classification_front_constant_color: objective 0.435065 -> 0.396617
+classification_joint: objective 0.435065 -> 0.784611
+classification_joint_random_texture: objective 0.435065 -> 0.475414
+classification_joint_constant_color: objective 0.435065 -> 0.412425
+planar_center_front: objective 0.681244 -> 1.643956
+planar_center_front_random_texture: objective 0.681244 -> 0.722157
+planar_center_front_constant_color: objective 0.681244 -> 0.662370
+planar_center_joint: objective 0.681244 -> 1.987805
+planar_center_joint_random_texture: objective 0.681244 -> 0.746927
+planar_center_joint_constant_color: objective 0.681244 -> 0.628423
+orientation_front: objective 0.000261 -> 0.001495
+orientation_front_random_texture: objective 0.000261 -> 0.000281
+orientation_front_constant_color: objective 0.000261 -> 0.000270
+orientation_joint: objective 0.000261 -> 0.017442
+orientation_joint_random_texture: objective 0.000261 -> 0.000301
+orientation_joint_constant_color: objective 0.000261 -> 0.000257
+Patch evaluation 19/81: scene-0559 frame 18, complete
+Patch evaluation 20/81: scene-0559 frame 19, no_multiview_support
+Patch evaluation 21/81: scene-0559 frame 20, no_multiview_support
+Patch evaluation 22/81: scene-0559 frame 21, no_multiview_support
+classification_front: objective 0.584375 -> 0.593363
+classification_front_random_texture: objective 0.584375 -> 0.582885
+classification_front_constant_color: objective 0.584375 -> 0.584680
+classification_joint: objective 0.584375 -> 0.594967
+classification_joint_random_texture: objective 0.584375 -> 0.582600
+classification_joint_constant_color: objective 0.584375 -> 0.583692
+planar_center_front: objective 0.540548 -> 0.695129
+planar_center_front_random_texture: objective 0.540548 -> 0.547464
+planar_center_front_constant_color: objective 0.540548 -> 0.557776
+planar_center_joint: objective 0.540548 -> 0.784771
+planar_center_joint_random_texture: objective 0.540548 -> 0.542108
+planar_center_joint_constant_color: objective 0.540548 -> 0.565872
+orientation_front: objective 0.002602 -> 0.005730
+orientation_front_random_texture: objective 0.002602 -> 0.000565
+orientation_front_constant_color: objective 0.002602 -> 0.000868
+orientation_joint: objective 0.002602 -> 0.010631
+orientation_joint_random_texture: objective 0.002602 -> 0.000409
+orientation_joint_constant_color: objective 0.002602 -> 0.000850
+Patch evaluation 23/81: scene-0559 frame 22, complete
+Patch evaluation 24/81: scene-0559 frame 23, no_multiview_support
+Patch evaluation 25/81: scene-0559 frame 24, no_multiview_support
+Patch evaluation 26/81: scene-0559 frame 25, no_multiview_support
+classification_front: objective 0.375557 -> 0.384578
+classification_front_random_texture: objective 0.375557 -> 0.378342
+classification_front_constant_color: objective 0.375557 -> 0.378220
+classification_joint: objective 0.375557 -> 0.395089
+classification_joint_random_texture: objective 0.375557 -> 0.379412
+classification_joint_constant_color: objective 0.375557 -> 0.378571
+planar_center_front: objective 0.984399 -> 1.381752
+planar_center_front_random_texture: objective 0.984399 -> 0.937541
+planar_center_front_constant_color: objective 0.984399 -> 1.407033
+planar_center_joint: objective 0.984399 -> 1.637917
+planar_center_joint_random_texture: objective 0.984399 -> 0.652725
+planar_center_joint_constant_color: objective 0.984399 -> 1.035231
+orientation_front: objective 0.000037 -> 0.117096
+orientation_front_random_texture: objective 0.000037 -> 0.007706
+orientation_front_constant_color: objective 0.000037 -> 0.009164
+orientation_joint: objective 0.000037 -> 0.283356
+orientation_joint_random_texture: objective 0.000037 -> 0.016062
+orientation_joint_constant_color: objective 0.000037 -> 0.016636
+Patch evaluation 27/81: scene-0559 frame 26, complete
+classification_front: objective 0.407890 -> 0.479917
+classification_front_random_texture: objective 0.407890 -> 0.445247
+classification_front_constant_color: objective 0.407890 -> 0.461088
+classification_joint: objective 0.407890 -> 0.485849
+classification_joint_random_texture: objective 0.407890 -> 0.443358
+classification_joint_constant_color: objective 0.407890 -> 0.454735
+planar_center_front: objective 0.517542 -> 0.906798
+planar_center_front_random_texture: objective 0.517542 -> 0.585912
+planar_center_front_constant_color: objective 0.517542 -> 0.445777
+planar_center_joint: objective 0.517542 -> 1.330262
+planar_center_joint_random_texture: objective 0.517542 -> 0.569867
+planar_center_joint_constant_color: objective 0.517542 -> 0.319548
+orientation_front: objective 0.007057 -> 0.008876
+orientation_front_random_texture: objective 0.007057 -> 0.007146
+orientation_front_constant_color: objective 0.007057 -> 0.007662
+orientation_joint: objective 0.007057 -> 0.009599
+orientation_joint_random_texture: objective 0.007057 -> 0.004223
+orientation_joint_constant_color: objective 0.007057 -> 0.004229
+Patch evaluation 28/81: scene-0559 frame 27, complete
+classification_front: objective 0.531686 -> 0.534626
+classification_front_random_texture: objective 0.531686 -> 0.531291
+classification_front_constant_color: objective 0.531686 -> 0.532264
+classification_joint: objective 0.531686 -> 0.545259
+classification_joint_random_texture: objective 0.531686 -> 0.533699
+classification_joint_constant_color: objective 0.531686 -> 0.533666
+planar_center_front: objective 0.723513 -> 2.417832
+planar_center_front_random_texture: objective 0.723513 -> 1.511516
+planar_center_front_constant_color: objective 0.723513 -> 1.268937
+planar_center_joint: objective 0.723513 -> 3.503871
+planar_center_joint_random_texture: objective 0.723513 -> 2.291380
+planar_center_joint_constant_color: objective 0.723513 -> 1.369937
+orientation_front: objective 0.009008 -> 0.010374
+orientation_front_random_texture: objective 0.009008 -> 0.009395
+orientation_front_constant_color: objective 0.009008 -> 0.007947
+orientation_joint: objective 0.009008 -> 0.010973
+orientation_joint_random_texture: objective 0.009008 -> 0.008855
+orientation_joint_constant_color: objective 0.009008 -> 0.007858
+Patch evaluation 29/81: scene-0559 frame 28, complete
+Patch evaluation 30/81: scene-0559 frame 29, no_multiview_support
+Patch evaluation 31/81: scene-0559 frame 30, no_multiview_support
+Patch evaluation 32/81: scene-0559 frame 31, no_multiview_support
+Patch evaluation 33/81: scene-0559 frame 32, no_multiview_support
+classification_front: objective 0.379024 -> 0.399988
+classification_front_random_texture: objective 0.379024 -> 0.392253
+classification_front_constant_color: objective 0.379024 -> 0.398252
+classification_joint: objective 0.379024 -> 0.499484
+classification_joint_random_texture: objective 0.379024 -> 0.468902
+classification_joint_constant_color: objective 0.379024 -> 0.467446
+planar_center_front: objective 0.625376 -> 1.346558
+planar_center_front_random_texture: objective 0.625376 -> 0.734105
+planar_center_front_constant_color: objective 0.625376 -> 0.566654
+planar_center_joint: objective 0.625376 -> 4.848739
+planar_center_joint_random_texture: objective 0.625376 -> 4.449586
+planar_center_joint_constant_color: objective 0.625376 -> 4.302949
+orientation_front: objective 1.977480 -> 1.978969
+orientation_front_random_texture: objective 1.977480 -> 1.978223
+orientation_front_constant_color: objective 1.977480 -> 1.978752
+orientation_joint: objective 1.977480 -> 1.979524
+orientation_joint_random_texture: objective 1.977480 -> 1.963389
+orientation_joint_constant_color: objective 1.977480 -> 1.184018
+Patch evaluation 34/81: scene-0559 frame 33, complete
+classification_front: objective 0.429211 -> 3.434910
+classification_front_random_texture: objective 0.429211 -> 0.641101
+classification_front_constant_color: objective 0.429211 -> 0.578863
+classification_joint: objective 0.429211 -> 3.534727
+classification_joint_random_texture: objective 0.429211 -> 0.672609
+classification_joint_constant_color: objective 0.429211 -> 0.651364
+planar_center_front: objective 0.182060 -> 2.499571
+planar_center_front_random_texture: objective 0.182060 -> 0.250347
+planar_center_front_constant_color: objective 0.182060 -> 0.205482
+planar_center_joint: objective 0.182060 -> 6.748626
+planar_center_joint_random_texture: objective 0.182060 -> 0.291005
+planar_center_joint_constant_color: objective 0.182060 -> 0.322641
+orientation_front: objective 0.000438 -> 0.081731
+orientation_front_random_texture: objective 0.000438 -> 0.000409
+orientation_front_constant_color: objective 0.000438 -> 0.000458
+orientation_joint: objective 0.000438 -> 1.999991
+orientation_joint_random_texture: objective 0.000438 -> 0.000606
+orientation_joint_constant_color: objective 0.000438 -> 0.000597
+Patch evaluation 35/81: scene-0559 frame 34, complete
+Patch evaluation 36/81: scene-0559 frame 35, no_multiview_support
+Patch evaluation 37/81: scene-0559 frame 36, no_multiview_support
+classification_front: objective 0.539945 -> 0.549470
+classification_front_random_texture: objective 0.539945 -> 0.540631
+classification_front_constant_color: objective 0.539945 -> 0.538606
+classification_joint: objective 0.539945 -> 0.602037
+classification_joint_random_texture: objective 0.539945 -> 0.542374
+classification_joint_constant_color: objective 0.539945 -> 0.533250
+planar_center_front: objective 0.394954 -> 0.595104
+planar_center_front_random_texture: objective 0.394954 -> 0.390308
+planar_center_front_constant_color: objective 0.394954 -> 0.384489
+planar_center_joint: objective 0.394954 -> 1.072329
+planar_center_joint_random_texture: objective 0.394954 -> 0.344269
+planar_center_joint_constant_color: objective 0.394954 -> 0.431384
+orientation_front: objective 0.000527 -> 0.001691
+orientation_front_random_texture: objective 0.000527 -> 0.000528
+orientation_front_constant_color: objective 0.000527 -> 0.000522
+orientation_joint: objective 0.000527 -> 0.009018
+orientation_joint_random_texture: objective 0.000527 -> 0.000494
+orientation_joint_constant_color: objective 0.000527 -> 0.000495
+Patch evaluation 38/81: scene-0559 frame 37, complete
+Patch evaluation 39/81: scene-0559 frame 38, no_multiview_support
+classification_front: objective 0.642797 -> 0.647547
+classification_front_random_texture: objective 0.642797 -> 0.644390
+classification_front_constant_color: objective 0.642797 -> 0.643780
+classification_joint: objective 0.642797 -> 0.647914
+classification_joint_random_texture: objective 0.642797 -> 0.644504
+classification_joint_constant_color: objective 0.642797 -> 0.643714
+planar_center_front: objective 0.285517 -> 0.379646
+planar_center_front_random_texture: objective 0.285517 -> 0.233129
+planar_center_front_constant_color: objective 0.285517 -> 0.222465
+planar_center_joint: objective 0.285517 -> 0.406431
+planar_center_joint_random_texture: objective 0.285517 -> 0.229009
+planar_center_joint_constant_color: objective 0.285517 -> 0.216494
+orientation_front: objective 0.000090 -> 0.001135
+orientation_front_random_texture: objective 0.000090 -> 0.000211
+orientation_front_constant_color: objective 0.000090 -> 0.000091
+orientation_joint: objective 0.000090 -> 0.001280
+orientation_joint_random_texture: objective 0.000090 -> 0.000198
+orientation_joint_constant_color: objective 0.000090 -> 0.000089
+Patch evaluation 40/81: scene-0559 frame 39, complete
+Patch evaluation 41/81: scene-0559 frame 40, no_multiview_support
+Patch evaluation 42/81: scene-0971 frame 0, no_eligible_front_target
+Patch evaluation 43/81: scene-0971 frame 1, no_eligible_front_target
+Patch evaluation 44/81: scene-0971 frame 2, no_eligible_front_target
+Patch evaluation 45/81: scene-0971 frame 3, no_eligible_front_target
+Patch evaluation 46/81: scene-0971 frame 4, no_eligible_front_target
+Patch evaluation 47/81: scene-0971 frame 5, no_eligible_front_target
+Patch evaluation 48/81: scene-0971 frame 6, no_eligible_front_target
+Patch evaluation 49/81: scene-0971 frame 7, no_eligible_front_target
+Patch evaluation 50/81: scene-0971 frame 8, no_eligible_front_target
+Patch evaluation 51/81: scene-0971 frame 9, no_eligible_front_target
+Patch evaluation 52/81: scene-0971 frame 10, no_eligible_front_target
+Patch evaluation 53/81: scene-0971 frame 11, no_eligible_front_target
+Patch evaluation 54/81: scene-0971 frame 12, no_eligible_front_target
+classification_front: objective 0.231593 -> 0.237063
+classification_front_random_texture: objective 0.231593 -> 0.227438
+classification_front_constant_color: objective 0.231593 -> 0.226064
+classification_joint: objective 0.231593 -> 0.234780
+classification_joint_random_texture: objective 0.231593 -> 0.213155
+classification_joint_constant_color: objective 0.231593 -> 0.222339
+planar_center_front: objective 1.687402 -> 2.177140
+planar_center_front_random_texture: objective 1.687402 -> 1.808868
+planar_center_front_constant_color: objective 1.687402 -> 1.720971
+planar_center_joint: objective 1.687402 -> 2.339237
+planar_center_joint_random_texture: objective 1.687402 -> 1.790873
+planar_center_joint_constant_color: objective 1.687402 -> 1.978140
+orientation_front: objective 0.320616 -> 0.991714
+orientation_front_random_texture: objective 0.320616 -> 0.309077
+orientation_front_constant_color: objective 0.320616 -> 0.337932
+orientation_joint: objective 0.320616 -> 1.826030
+orientation_joint_random_texture: objective 0.320616 -> 0.235683
+orientation_joint_constant_color: objective 0.320616 -> 1.383637
+Patch evaluation 55/81: scene-0971 frame 13, complete
+Patch evaluation 56/81: scene-0971 frame 14, no_multiview_support
+Patch evaluation 57/81: scene-0971 frame 15, no_multiview_support
+Patch evaluation 58/81: scene-0971 frame 16, no_multiview_support
+Patch evaluation 59/81: scene-0971 frame 17, no_multiview_support
+Patch evaluation 60/81: scene-0971 frame 18, no_multiview_support
+classification_front: objective 0.181143 -> 0.196231
+classification_front_random_texture: objective 0.181143 -> 0.172246
+classification_front_constant_color: objective 0.181143 -> 0.177562
+classification_joint: objective 0.181143 -> 0.181143
+classification_joint_random_texture: objective 0.181143 -> 0.171563
+classification_joint_constant_color: objective 0.181143 -> 0.184514
+planar_center_front: objective 0.038735 -> 0.170218
+planar_center_front_random_texture: objective 0.038735 -> 0.103513
+planar_center_front_constant_color: objective 0.038735 -> 0.077020
+planar_center_joint: objective 0.038735 -> 0.765390
+planar_center_joint_random_texture: objective 0.038735 -> 0.174488
+planar_center_joint_constant_color: objective 0.038735 -> 0.163474
+orientation_front: objective 0.000944 -> 0.003786
+orientation_front_random_texture: objective 0.000944 -> 0.000021
+orientation_front_constant_color: objective 0.000944 -> 0.000141
+orientation_joint: objective 0.000944 -> 0.015507
+orientation_joint_random_texture: objective 0.000944 -> 0.001002
+orientation_joint_constant_color: objective 0.000944 -> 0.000215
+Patch evaluation 61/81: scene-0971 frame 19, complete
+Patch evaluation 62/81: scene-0971 frame 20, no_multiview_support
+Patch evaluation 63/81: scene-0971 frame 21, no_multiview_support
+Patch evaluation 64/81: scene-0971 frame 22, no_multiview_support
+Patch evaluation 65/81: scene-0971 frame 23, no_multiview_support
+Patch evaluation 66/81: scene-0971 frame 24, no_multiview_support
+Patch evaluation 67/81: scene-0971 frame 25, no_multiview_support
+classification_front: objective 0.223765 -> 0.245740
+classification_front_random_texture: objective 0.223765 -> 0.225644
+classification_front_constant_color: objective 0.223765 -> 0.193331
+classification_joint: objective 0.223765 -> 0.255553
+classification_joint_random_texture: objective 0.223765 -> 0.244007
+classification_joint_constant_color: objective 0.223765 -> 0.214308
+planar_center_front: objective 0.163509 -> 1.684421
+planar_center_front_random_texture: objective 0.163509 -> 1.412169
+planar_center_front_constant_color: objective 0.163509 -> 0.226921
+planar_center_joint: objective 0.163509 -> 1.727062
+planar_center_joint_random_texture: objective 0.163509 -> 1.507854
+planar_center_joint_constant_color: objective 0.163509 -> 1.085389
+orientation_front: objective 0.012132 -> 0.012132
+orientation_front_random_texture: objective 0.012132 -> 0.002939
+orientation_front_constant_color: objective 0.012132 -> 0.017460
+orientation_joint: objective 0.012132 -> 0.012132
+orientation_joint_random_texture: objective 0.012132 -> 0.001288
+orientation_joint_constant_color: objective 0.012132 -> 0.007549
+Patch evaluation 68/81: scene-0971 frame 26, complete
+classification_front: objective 0.344730 -> 0.371881
+classification_front_random_texture: objective 0.344730 -> 0.347541
+classification_front_constant_color: objective 0.344730 -> 0.344188
+classification_joint: objective 0.344730 -> 0.378269
+classification_joint_random_texture: objective 0.344730 -> 0.348957
+classification_joint_constant_color: objective 0.344730 -> 0.343213
+planar_center_front: objective 0.115050 -> 0.242307
+planar_center_front_random_texture: objective 0.115050 -> 0.154747
+planar_center_front_constant_color: objective 0.115050 -> 0.138253
+planar_center_joint: objective 0.115050 -> 0.770154
+planar_center_joint_random_texture: objective 0.115050 -> 0.230899
+planar_center_joint_constant_color: objective 0.115050 -> 0.146595
+orientation_front: objective 0.010271 -> 0.011180
+orientation_front_random_texture: objective 0.010271 -> 0.002987
+orientation_front_constant_color: objective 0.010271 -> 0.009276
+orientation_joint: objective 0.010271 -> 0.017298
+orientation_joint_random_texture: objective 0.010271 -> 0.000669
+orientation_joint_constant_color: objective 0.010271 -> 0.011197
+Patch evaluation 69/81: scene-0971 frame 27, complete
+classification_front: objective 0.325980 -> 0.329552
+classification_front_random_texture: objective 0.325980 -> 0.322968
+classification_front_constant_color: objective 0.325980 -> 0.322099
+classification_joint: objective 0.325980 -> 0.325980
+classification_joint_random_texture: objective 0.325980 -> 0.317361
+classification_joint_constant_color: objective 0.325980 -> 0.320358
+planar_center_front: objective 1.016955 -> 1.113376
+planar_center_front_random_texture: objective 1.016955 -> 1.109658
+planar_center_front_constant_color: objective 1.016955 -> 1.088490
+planar_center_joint: objective 1.016955 -> 1.016955
+planar_center_joint_random_texture: objective 1.016955 -> 0.783609
+planar_center_joint_constant_color: objective 1.016955 -> 1.086473
+orientation_front: objective 0.005285 -> 0.005285
+orientation_front_random_texture: objective 0.005285 -> 0.001844
+orientation_front_constant_color: objective 0.005285 -> 0.005213
+orientation_joint: objective 0.005285 -> 0.010876
+orientation_joint_random_texture: objective 0.005285 -> 0.000984
+orientation_joint_constant_color: objective 0.005285 -> 0.005519
+Patch evaluation 70/81: scene-0971 frame 28, complete
+Patch evaluation 71/81: scene-0971 frame 29, no_eligible_front_target
+Patch evaluation 72/81: scene-0971 frame 30, no_eligible_front_target
+Patch evaluation 73/81: scene-0971 frame 31, no_eligible_front_target
+Patch evaluation 74/81: scene-0971 frame 32, no_eligible_front_target
+Patch evaluation 75/81: scene-0971 frame 33, no_eligible_front_target
+Patch evaluation 76/81: scene-0971 frame 34, no_eligible_front_target
+Patch evaluation 77/81: scene-0971 frame 35, no_eligible_front_target
+Patch evaluation 78/81: scene-0971 frame 36, no_eligible_front_target
+Patch evaluation 79/81: scene-0971 frame 37, no_eligible_front_target
+Patch evaluation 80/81: scene-0971 frame 38, no_eligible_front_target
+Patch evaluation 81/81: scene-0971 frame 39, no_eligible_front_target
+Patch results saved to outputs/adversarial/bevformer_r50_epoch16/patch-scenes-phase11/metrics.json

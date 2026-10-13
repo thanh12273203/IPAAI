@@ -1,15 +1,16 @@
-from typing import Any, Callable, Dict
+from typing import Callable
 
 import pytest
 
 import torch
 
 from src.utils.data import CAMERA_CHANNELS
+from src.contracts import NuScenesSample, RawTargets
 
 
 # Batching
 
-def _targets(count: int = 1) -> Dict[str, Any]:
+def _targets(count: int = 1) -> RawTargets:
     return {
         'centers_global': torch.tensor([[10., 2., 0.]]).repeat(count, 1),
         'sizes_wlh': torch.tensor([[2., 4., 1.5]]).repeat(count, 1),
@@ -19,7 +20,7 @@ def _targets(count: int = 1) -> Dict[str, Any]:
     }
 
 
-def _sample(history: int, count: int) -> Dict[str, Any]:
+def _sample(history: int, count: int) -> NuScenesSample:
     time = history + 1
     poses = {'translation': torch.zeros(time, 3), 'rotation_wxyz': torch.tensor([1., 0., 0., 0.]).repeat(time, 1)}
     cameras = {'translation': torch.zeros(time, 6, 3), 'rotation_wxyz': torch.tensor([1., 0., 0., 0.]).repeat(time, 6, 1)}
@@ -37,7 +38,7 @@ def _sample(history: int, count: int) -> Dict[str, Any]:
 # Shared fixtures
 
 @pytest.fixture
-def sample_factory() -> Callable:
+def sample_factory() -> Callable[[int, int], NuScenesSample]:
     return _sample
 
 

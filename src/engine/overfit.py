@@ -12,6 +12,7 @@ from ..loss import DetectionLoss
 from ..models import BEVFormer
 from ..utils.data import DETECTION_CLASSES, NuScenesDataset, decode_boxes, move_batch_to_device
 from ..utils.metrics import NuScenesDetectionMetrics
+from ..contracts import BEVBatch, NuScenesSample
 
 
 class _FixedSamples(Dataset):
@@ -27,7 +28,7 @@ class _FixedSamples(Dataset):
     def __len__(self) -> int:
         return len(self.samples)
 
-    def __getitem__(self, index: int) -> Dict[str, Any]:
+    def __getitem__(self, index: int) -> NuScenesSample:
         return self.samples[index]
 
 
@@ -98,7 +99,7 @@ def select_overfit_scene(dataset: NuScenesDataset, scene_name: Optional[str] = N
 def measure_overfit(
     model: BEVFormer,
     criterion: DetectionLoss,
-    batches: Union[List[Dict[str, Any]], DataLoader],
+    batches: Union[List[BEVBatch], DataLoader],
     per_sample: Optional[List[Dict[str, Any]]] = None
 ) -> Dict[str, Any]:
     """
@@ -110,7 +111,7 @@ def measure_overfit(
         Model on the batches' device; its previous train/eval mode is restored.
     criterion : DetectionLoss
         Supervised criterion and matcher used by the trainer.
-    batches : List[Dict[str, Any]] or DataLoader
+    batches : List[BEVBatch] or DataLoader
         Nonempty single-target batches; CPU inputs transfer one batch at a time.
     per_sample : List[Dict[str, Any]], optional
         Append token-keyed per-frame losses and matched-box diagnostics here.
@@ -249,7 +250,7 @@ def overfit_report(
 
 def run_overfit(
     trainer: BEVFormerTrainer,
-    batches: Union[List[Dict[str, Any]], DataLoader],
+    batches: Union[List[BEVBatch], DataLoader],
     output_dir: Path,
     resume_at: Optional[int] = None,
     trainer_factory: Optional[Callable[[], BEVFormerTrainer]] = None
@@ -262,7 +263,7 @@ def run_overfit(
     trainer : BEVFormerTrainer
         Configured for a fixed subset and an explicit step limit. Training may
         shuffle target samples; evaluation batches retain a fixed order.
-    batches : List[Dict[str, Any]] or DataLoader
+    batches : List[BEVBatch] or DataLoader
         Matching single-target-frame batches, transferred on demand.
     output_dir : Path
         Existing directory for the final diagnostic report. Trainer artifacts

@@ -1,6 +1,6 @@
 import math
 from pathlib import Path
-from typing import Any, Dict, List, Sequence, Union
+from typing import Dict, List, Optional, Sequence, Union, cast
 
 from nuscenes.eval.common.data_classes import EvalBoxes
 from nuscenes.eval.common.utils import center_distance
@@ -13,6 +13,7 @@ import torch
 from torch import Tensor
 
 from .data.nuscenes_dataset import DETECTION_CLASSES
+from ..contracts import DetectionData, DetectionMetrics, OfficialDetectionMetrics
 
 
 class NuScenesDetectionMetrics:
@@ -56,7 +57,7 @@ class NuScenesDetectionMetrics:
         self.predictions = EvalBoxes()
         self.targets = EvalBoxes()
 
-    def _convert(self, token: str, data: Dict[str, Any], prediction: bool) -> List[DetectionBox]:
+    def _convert(self, token: str, data: DetectionData, prediction: bool) -> List[DetectionBox]:
         boxes, labels = data['boxes'], data['labels']
         if not isinstance(boxes, Tensor) or boxes.ndim != 2 or boxes.shape[1] != 7 or not boxes.is_floating_point():
             raise ValueError("Metric boxes must be floating `[N, 7]` in current-ego coordinates.")
@@ -104,7 +105,7 @@ class NuScenesDetectionMetrics:
             scores.detach().cpu().tolist()
         )):
             name = DETECTION_CLASSES[label]
-            attribute = attributes[index] if self.evaluate_attributes else ''
+            attribute = cast(Sequence[str], attributes)[index] if self.evaluate_attributes else ''
             if self.evaluate_attributes:
                 allowed_prefix = 'pedestrian.' if name == 'pedestrian' else 'cycle.' if name in ('bicycle', 'motorcycle') else 'vehicle.'
                 applicable = name not in ('barrier', 'traffic_cone')
@@ -117,7 +118,7 @@ class NuScenesDetectionMetrics:
                 continue
 
             # Disabled quantities only satisfy the devkit container API; their metric curves are never used or reported.
-            velocity = tuple(velocities[index].detach().cpu().tolist()) if self.evaluate_velocity else (0., 0.)
+            velocity = tuple(cast(Tensor, velocities)[index].detach().cpu().tolist()) if self.evaluate_velocity else (0., 0.)
             converted.append(DetectionBox(
                 sample_token=token,
                 translation=tuple(box[:3]),
@@ -135,8 +136,8 @@ class NuScenesDetectionMetrics:
     def update(
         self,
         sample_tokens: Sequence[str],
-        predictions: List[Dict[str, Any]],
-        targets: List[Dict[str, Any]]
+        predictions: Sequence[DetectionData],
+        targets: Sequence[DetectionData]
     ) -> None:
         """
         Add unique samples, validating the whole batch before modifying state.
@@ -145,11 +146,11 @@ class NuScenesDetectionMetrics:
         ----------
         sample_tokens : Sequence[str]
             Unique annotated sample tokens; duplicate evaluation is rejected.
-        predictions : List[Dict[str, Any]]
+        predictions : Sequence[DetectionData]
             Decoded `boxes` `[N, 7]`, `labels` `[N]`, and `scores` `[N]`.
             Optional `velocities` `[N, 2]` and `attributes` List[str] are
             required on nonempty frames when their metrics are enabled.
-        targets : List[Dict[str, Any]]
+        targets : Sequence[DetectionData]
             Ground-truth metric `boxes` and `labels`, plus enabled optional
             fields. Boxes and velocities must share the prediction ego frame.
             This accepts the collator's target dictionary; extra keys are ignored.
@@ -169,13 +170,13 @@ class NuScenesDetectionMetrics:
             self.predictions.add_boxes(token, prediction)
             self.targets.add_boxes(token, target)
 
-    def compute(self) -> Dict[str, Any]:
+    def compute(self) -> DetectionMetrics:
         """
         Calculate dataset-aggregated mAP, TP errors, and available NDS.
 
         Returns
         -------
-        Dict[str, Any]
+        DetectionMetrics
             `mAP`, `mATE`, `mASE`, `mAOE`, `mAVE`, `mAAE`, `NDS`, and per-class
             AP/TP details. Unavailable or class-inapplicable metrics are None.
             Values use official distance thresholds `[0.5, 1, 2, 4]` meters,
@@ -210,22 +211,22 @@ class NuScenesDetectionMetrics:
 
             per_class[name] = {'AP': sum(aps.values()) / len(aps), 'AP_by_distance': aps, **errors}
 
-        result = {'mAP': sum(values['AP'] for values in per_class.values()) / len(per_class)}
+        result = cast(Dict[str, Optional[float]], {'mAP': sum(values['AP'] for values in per_class.values()) / len(per_class)})
         for label in names:
             values = [metrics[label] for metrics in per_class.values() if metrics[label] is not None]
             result[label] = sum(values) / len(values) if values else None
 
         result['NDS'] = None
         if self.evaluate_velocity and self.evaluate_attributes:
-            result['NDS'] = (5 * result['mAP'] + sum(max(0., 1 - result[label]) for label in names)) / 10
+            result['NDS'] = (5 * cast(float, result['mAP']) + sum(max(0., 1 - cast(float, result[label])) for label in names)) / 10
 
-        return {
+        return cast(DetectionMetrics, {
             **result,
             'per_class': per_class,
             'num_samples': len(self.targets.sample_tokens),
             'protocol': 'prepared_ego_boxes_with_class_range_filter',
             'config': self.config.serialize()
-        }
+        })
 
 
 def evaluate_nuscenes_detection(
@@ -234,7 +235,7 @@ def evaluate_nuscenes_detection(
     output_dir: Union[str, Path],
     version: str = 'v1.0-trainval',
     eval_set: str = 'val'
-) -> Dict[str, Any]:
+) -> OfficialDetectionMetrics:
     """
     Run the official evaluator on a complete nuScenes-format results file.
 
@@ -254,7 +255,7 @@ def evaluate_nuscenes_detection(
 
     Returns
     -------
-    Dict[str, Any]
+    OfficialDetectionMetrics
         Official summary with `mean_ap`, `tp_errors`, and `nd_score`. Uses the
         devkit's dataset filtering, including zero-point and bicycle-rack rules.
         This entry point requires full-format predictions; it does not invent
@@ -272,4 +273,4 @@ def evaluate_nuscenes_detection(
         output_dir=str(output_dir),
         verbose=False
     )
-    return evaluator.main(plot_examples=0, render_curves=False)
+    return cast(OfficialDetectionMetrics, evaluator.main(plot_examples=0, render_curves=False))

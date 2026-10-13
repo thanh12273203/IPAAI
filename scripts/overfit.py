@@ -3,7 +3,7 @@ import json
 import math
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence, Union
+from typing import List, Optional, Sequence, Union
 
 import matplotlib
 matplotlib.use('Agg')
@@ -30,6 +30,7 @@ from src.utils.data import (
     save_scene_split_manifest
 )
 from src.utils.viz import plot_camera_boxes, plot_detection_comparison
+from src.contracts import BEVBatch
 
 
 def parse_args() -> argparse.Namespace:
@@ -52,7 +53,7 @@ def parse_args() -> argparse.Namespace:
 
 def _save_previews(
     model: BEVFormer,
-    batches: Union[List[Dict[str, Any]], DataLoader],
+    batches: Union[List[BEVBatch], DataLoader],
     config: DataConfig,
     directory: Path,
     stage: str,

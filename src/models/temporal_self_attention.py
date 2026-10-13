@@ -166,7 +166,12 @@ class TemporalSelfAttention(nn.Module):
         aligned = current
         prior_valid = torch.ones(batch, height, width, dtype=torch.bool, device=query.device)
         if previous_bev is not None:
-            if previous_bev.shape != current.shape or previous_bev.device != query.device or not previous_bev.is_floating_point() or not torch.isfinite(previous_bev).all():
+            if (
+                previous_bev.shape != current.shape
+                or previous_bev.device != query.device
+                or not previous_bev.is_floating_point()
+                or not torch.isfinite(previous_bev).all()
+            ):
                 raise ValueError("Previous BEV must be finite `[B, C, H, W]` on the query device.")
 
             for pose in (previous_ego_to_global, current_ego_to_global):

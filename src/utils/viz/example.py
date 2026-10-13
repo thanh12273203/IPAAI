@@ -1,5 +1,5 @@
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Union
+from typing import Dict, List, Optional, Sequence, Union
 
 import matplotlib.pyplot as plt
 from matplotlib.figure import Figure
@@ -12,6 +12,7 @@ from .boxes import _box_colors, plot_camera_boxes
 from ..data.nuscenes_dataset import CAMERA_CHANNELS
 from ..geometry.boxes import BOX_EDGES, box_corners
 from ...configs.data_config import DataConfig
+from ...contracts import BEVBatch, NuScenesSample
 
 
 def _display_rgb(images: Tensor, config: DataConfig) -> Tensor:
@@ -21,7 +22,7 @@ def _display_rgb(images: Tensor, config: DataConfig) -> Tensor:
     return (values * std + mean).clamp(0, 1)
 
 
-def _camera_panels(images: Tensor, names: Any, title: str) -> Figure:
+def _camera_panels(images: Tensor, names: Sequence[str], title: str) -> Figure:
     figure, axes = plt.subplots(2, 3, figsize=(12, 6), squeeze=False, layout='constrained')
     figure.get_layout_engine().set(h_pad=0.15, hspace=0.18)
     for image, name, axis in zip(images, names, axes.flat):
@@ -34,7 +35,7 @@ def _camera_panels(images: Tensor, names: Any, title: str) -> Figure:
 
 
 def plot_raw_sample(
-    sample: Dict[str, Any],
+    sample: NuScenesSample,
     *,
     savefig: Optional[Union[str, Path]] = None,
     show: bool = True
@@ -44,7 +45,7 @@ def plot_raw_sample(
 
     Parameters
     ----------
-    sample : Dict[str, Any]
+    sample : NuScenesSample
         Untransformed dataset sample with uint8 images `[T, 6, 3, H, W]`.
 
     savefig : str or Path, optional
@@ -75,7 +76,7 @@ def plot_raw_sample(
 
 
 def plot_preprocessed_sample(
-    sample: Dict[str, Any],
+    sample: NuScenesSample,
     config: DataConfig,
     *,
     savefig: Optional[Union[str, Path]] = None,
@@ -86,7 +87,7 @@ def plot_preprocessed_sample(
 
     Parameters
     ----------
-    sample : Dict[str, Any]
+    sample : NuScenesSample
         Preprocessed dataset sample with FP32 images `[T, 6, 3, H, W]`.
     config : DataConfig
         Normalization settings used by the dataset.
@@ -119,7 +120,7 @@ def plot_preprocessed_sample(
 
 
 def plot_model_batch(
-    batch: Dict[str, Any],
+    batch: BEVBatch,
     config: DataConfig,
     sample_index: int = 0,
     *,
@@ -131,7 +132,7 @@ def plot_model_batch(
 
     Parameters
     ----------
-    batch : Dict[str, Any]
+    batch : BEVBatch
         Prepared batch with images `[B, T, 6, 3, H, W]`, FP32 calibration,
         history masks, and variable-length detection targets.
     config : DataConfig

@@ -58,7 +58,6 @@ class ModelConfig(JsonConfig):
         Feed-forward hidden width; defaults to 512.
     encoder_dropout : float
         Dropout probability for residual updates and the feed-forward network.
-
     num_object_queries : int
         Learned detection slots; defaults to 300.
     num_decoder_layers : int
@@ -127,7 +126,20 @@ class ModelConfig(JsonConfig):
         for name in ('bev_shape', 'bev_range', 'reference_height_range', 'box_z_range'):
             object.__setattr__(self, name, tuple(getattr(self, name)))
 
-        for name in ('num_attention_heads', 'num_sampling_points', 'num_spatial_sampling_points', 'num_reference_heights', 'num_encoder_layers', 'ffn_dim', 'num_object_queries', 'num_decoder_layers', 'num_decoder_heads', 'num_decoder_points', 'decoder_ffn_dim', 'max_detections'):
+        for name in (
+            'num_attention_heads',
+            'num_sampling_points',
+            'num_spatial_sampling_points',
+            'num_reference_heights',
+            'num_encoder_layers',
+            'ffn_dim',
+            'num_object_queries',
+            'num_decoder_layers',
+            'num_decoder_heads',
+            'num_decoder_points',
+            'decoder_ffn_dim',
+            'max_detections'
+        ):
             if type(getattr(self, name)) is not int or getattr(self, name) < 1:
                 raise ValueError(f"`{name}` must be a positive integer.")
 
@@ -156,9 +168,18 @@ class ModelConfig(JsonConfig):
             raise ValueError("`attention_chunk_size` must be a positive integer or None.")
         if len(self.bev_shape) != 2 or any(type(size) is not int or size < 1 for size in self.bev_shape):
             raise ValueError("`bev_shape` must contain two positive integers.")
-        if len(self.bev_range) != 4 or not all(math.isfinite(value) for value in self.bev_range) or self.bev_range[0] >= self.bev_range[2] or self.bev_range[1] >= self.bev_range[3]:
+        if (
+            len(self.bev_range) != 4
+            or not all(math.isfinite(value) for value in self.bev_range)
+            or self.bev_range[0] >= self.bev_range[2]
+            or self.bev_range[1] >= self.bev_range[3]
+        ):
             raise ValueError("`bev_range` must have increasing finite xy bounds.")
-        if len(self.reference_height_range) != 2 or not all(math.isfinite(value) for value in self.reference_height_range) or self.reference_height_range[0] >= self.reference_height_range[1]:
+        if (
+            len(self.reference_height_range) != 2
+            or not all(math.isfinite(value) for value in self.reference_height_range)
+            or self.reference_height_range[0] >= self.reference_height_range[1]
+        ):
             raise ValueError("`reference_height_range` must have increasing finite bounds.")
         if type(self.detach_history) is not bool:
             raise ValueError("`detach_history` must be Boolean.")
@@ -175,6 +196,7 @@ class ModelConfig(JsonConfig):
             raise ValueError("`freeze_batch_norm` must be Boolean.")
         if self.backbone not in ('resnet18', 'resnet50') or self.fpn_variant != 'c4_c5_topdown_p6_conv':
             raise ValueError("Unsupported backbone or FPN variant.")
+
         allowed_weights = (None, 'IMAGENET1K_V1', 'IMAGENET1K_V2') if self.backbone == 'resnet50' else (None, 'IMAGENET1K_V1')
         if self.backbone_weights not in allowed_weights or (self.backbone_weights is not None and self.backbone_checkpoint is not None):
             raise ValueError("Choose supported backbone weights or a local checkpoint, not both.")

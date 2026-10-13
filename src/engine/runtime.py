@@ -3,13 +3,14 @@ import math
 import statistics
 import time
 from itertools import islice
-from typing import Any, Dict
+from typing import Dict, cast
 
 import torch
 import torch.distributed as dist
 
 from .bevformer_trainer import BEVFormerTrainer, _restore_rng, _rng_state
 from ..utils.data import move_batch_to_device
+from ..contracts import DeviceMemoryReport, RuntimeEstimate
 
 
 def _remaining_work(trainer: BEVFormerTrainer) -> Dict[str, int]:
@@ -50,8 +51,8 @@ def _synchronize(trainer: BEVFormerTrainer) -> None:
         dist.barrier()
 
 
-def _device_memory(trainer: BEVFormerTrainer) -> Dict[str, Any]:
-    memory = {'rank': trainer.rank, 'device': str(trainer.device), **trainer._memory()}
+def _device_memory(trainer: BEVFormerTrainer) -> DeviceMemoryReport:
+    memory = cast(DeviceMemoryReport, {'rank': trainer.rank, 'device': str(trainer.device), **trainer._memory()})
     if trainer.device.type == 'cuda':
         free, total = torch.cuda.mem_get_info(trainer.device)
         memory.update(
@@ -68,7 +69,7 @@ def estimate_training_runtime(
     warmup_updates: int = 2,
     measured_updates: int = 5,
     validation_batches: int = 8
-) -> Dict[str, Any]:
+) -> RuntimeEstimate:
     """
     Measure the actual temporal training path and estimate remaining wall time.
 
@@ -86,7 +87,7 @@ def estimate_training_runtime(
 
     Returns
     -------
-    Dict[str, Any]
+    RuntimeEstimate
         Measured throughput, per-rank memory, and remaining train/validation hours.
         Weights, optimizer, scheduler, scaler, RNG and counters are restored.
         Reports are estimates, not cluster reservations or accuracy guarantees.
@@ -226,9 +227,12 @@ def estimate_training_runtime(
             'amp_skipped_updates': trainer.skipped_updates - state['skipped_updates'],
             'devices': devices,
             'benchmark_wall_seconds': time.perf_counter() - start,
-            'limitations': 'Short-sample estimate; excludes queueing, preemption, checkpoint/plot exports, full-set metric finalization, and changing cluster load. Future AMP skips and early stopping are not modeled. Memory is observed, not a worst-case bound.'
+            'limitations': (
+                "Short-sample estimate; excludes queueing, preemption, checkpoint/plot exports, full-set metric finalization, and changing cluster load. "
+                "Future AMP skips and early stopping are not modeled. Memory is observed, not a worst-case bound."
+            )
         }
-        return trainer._on_rank_zero(lambda: result)
+        return trainer._on_rank_zero(lambda: cast(RuntimeEstimate, result))
     finally:
         trainer.optimizer.zero_grad(set_to_none=True)
         trainer.model_module.load_state_dict(state['model'])

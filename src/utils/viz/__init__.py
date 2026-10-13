@@ -1,4 +1,3 @@
-
 from .boxes import (
     _box_colors,
     plot_bev_boxes,

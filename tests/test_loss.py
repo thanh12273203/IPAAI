@@ -27,7 +27,10 @@ def test_known_matching_and_permutation_invariance() -> None:
     losses = DetectionLoss(center_range=ModelConfig().detection_center_range)(predictions, targets)
     assert losses['loss_bbox'] == 0
     permutation = torch.tensor([2, 0, 1])
-    shuffled = DetectionLoss(center_range=ModelConfig().detection_center_range)({'class_logits': logits[:, permutation], 'box_predictions': boxes[:, permutation]}, targets)
+    shuffled = DetectionLoss(center_range=ModelConfig().detection_center_range)(
+        {'class_logits': logits[:, permutation],'box_predictions': boxes[:, permutation]},
+        targets
+    )
     torch.testing.assert_close(shuffled['loss'], losses['loss'])
     losses['loss'].backward()
     assert torch.isfinite(logits.grad).all() and logits.grad.abs().sum() > 0
@@ -38,7 +41,10 @@ def test_empty_targets_focal_oracle_and_zero_regression() -> None:
     logits = torch.zeros(1, 2, 10, requires_grad=True)
     boxes = torch.zeros(1, 2, 8, requires_grad=True)
     targets = [{'labels': torch.empty(0, dtype=torch.int64), 'encoded_boxes': torch.empty(0, 8)}]
-    losses = DetectionLoss(center_range=ModelConfig().detection_center_range)({'class_logits': logits, 'box_predictions': boxes}, targets)
+    losses = DetectionLoss(center_range=ModelConfig().detection_center_range)(
+        {'class_logits': logits, 'box_predictions': boxes},
+        targets
+    )
     expected = 20 * 0.75 * 0.5 ** 2 * torch.log(torch.tensor(2.)) * 2
     torch.testing.assert_close(losses['loss_cls'], expected)
     assert losses['loss_bbox'] == 0
@@ -65,7 +71,13 @@ def test_l1_weights_auxiliary_and_configuration_roundtrip(tmp_path: Path) -> Non
 
 
 def test_decoder_supervised_backward() -> None:
-    head = DetectionHead(ModelConfig(model_dim=16, bev_shape=(4, 4), num_object_queries=4, num_decoder_layers=2, decoder_ffn_dim=32))
+    head = DetectionHead(ModelConfig(
+        model_dim=16,
+        bev_shape=(4, 4),
+        num_object_queries=4,
+        num_decoder_layers=2,
+        decoder_ffn_dim=32
+    ))
     bev = torch.randn(2, 16, 4, 4, requires_grad=True)
     targets = [
         {'labels': torch.tensor([3]), 'encoded_boxes': torch.tensor([[0.4, 0.5, 0.6, 0.7, 1., 0.3, 0., 1.]])},

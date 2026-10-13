@@ -125,7 +125,13 @@ class BEVEncoder(nn.Module):
         height, width = self.config.bev_shape
         query = self.queries.weight.unsqueeze(0).expand(batch, -1, -1)
         if self.can_bus_embedding is not None:
-            if can_bus is None or can_bus.shape != (batch, 18) or can_bus.device != query.device or not can_bus.is_floating_point() or not torch.isfinite(can_bus).all():
+            if (
+                can_bus is None
+                or can_bus.shape != (batch, 18)
+                or can_bus.device != query.device
+                or not can_bus.is_floating_point()
+                or not torch.isfinite(can_bus).all()
+            ):
                 raise ValueError("Enabled CAN-bus embedding requires finite `[B, 18]` signals on the model device.")
 
             query = query + self.can_bus_embedding(can_bus.to(query.dtype))[:, None]

@@ -107,6 +107,27 @@ class ImagePreprocessor:
             Normalized FP32 images and resized FP32 intrinsics, preserving all
             leading dimensions and camera ordering.
         """
+        rgb, scaled_intrinsics = self.resize_rgb(images, intrinsics)
+        return self.normalize(rgb), scaled_intrinsics
+
+    def resize_rgb(self, images: Tensor, intrinsics: Tensor) -> Tuple[Tensor, Tensor]:
+        """
+        Resize native images and calibration before attack or normalization.
+
+        Parameters
+        ----------
+        images : Tensor
+            Native uint8 RGB tensor `[..., 3, H, W]`.
+        intrinsics : Tensor
+            Matching `[..., 3, 3]` pixel intrinsics on the same device.
+
+        Returns
+        -------
+        Tuple[Tensor, Tensor]
+            Resized FP32 RGB in `[0, 1]` and resized FP32 intrinsics. Leading
+            dimensions and camera order are preserved; inputs are not modified.
+            Apply perturbations to these RGB values, then call `normalize`.
+        """
         if images.ndim < 3 or images.shape[-3] != 3 or images.dtype != torch.uint8:
             raise ValueError("Images must be uint8 RGB tensors shaped `[..., 3, H, W]`.")
         if images.numel() == 0:
@@ -130,8 +151,39 @@ class ImagePreprocessor:
                 align_corners=False,
                 antialias=True
             )
-            mean = rgb.new_tensor(self.mean).view(1, 3, 1, 1)
-            std = rgb.new_tensor(self.std).view(1, 3, 1, 1)
-            normalized = ((rgb - mean) / std).reshape(*images.shape[:-3], 3, *self.output_size)
+            rgb = rgb.reshape(*images.shape[:-3], 3, *self.output_size)
 
-        return normalized, scaled_intrinsics
+        return rgb, scaled_intrinsics
+
+    def normalize(self, rgb: Tensor) -> Tensor:
+        """
+        Normalize resized RGB while preserving gradients to the input.
+
+        Parameters
+        ----------
+        rgb : Tensor
+            Finite floating-point RGB in `[0, 1]`, shaped `[..., 3, H, W]`
+            with spatial dimensions matching `output_size`. Attack budgets
+            apply to this input, before normalization.
+
+        Returns
+        -------
+        Tensor
+            Normalized FP32 images with unchanged shape and device. The input
+            is neither modified nor detached. Invalid values are rejected,
+            not clamped; attack code must enforce its own RGB constraints.
+        """
+        if rgb.ndim < 3 or rgb.shape[-3] != 3 or not rgb.is_floating_point():
+            raise ValueError("RGB must be floating-point tensors shaped `[..., 3, H, W]`.")
+        if rgb.numel() == 0 or tuple(rgb.shape[-2:]) != self.output_size:
+            raise ValueError("RGB must be nonempty with spatial dimensions matching `output_size`.")
+        if not torch.isfinite(rgb).all() or (rgb < 0).any() or (rgb > 1).any():
+            raise ValueError("RGB values must be finite and within `[0, 1]` before normalization.")
+
+        with torch.autocast(device_type=rgb.device.type, enabled=False):
+            values = rgb.float()
+            mean = values.new_tensor(self.mean).view(3, 1, 1)
+            std = values.new_tensor(self.std).view(3, 1, 1)
+            normalized = (values - mean) / std
+
+        return normalized

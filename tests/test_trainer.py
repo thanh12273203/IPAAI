@@ -8,7 +8,7 @@ from collections import UserDict
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 import numpy as np
 import pytest
@@ -33,6 +33,7 @@ from src.loss import DetectionLoss
 from src.models import BEVFormer
 from src.utils import set_seed
 from src.utils.data import CAMERA_CHANNELS, move_batch_to_device
+from src.contracts import BEVBatch
 
 
 # Trainer
@@ -80,7 +81,7 @@ class CustomLoaderTrainer(Trainer):
         )
 
 
-def test_base_trainer_keeps_tuple_batch_contract(tmp_path: Path, monkeypatch: Any) -> None:
+def test_base_trainer_keeps_tuple_batch_contract(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.chdir(tmp_path)
     dataset = _dataset()
     trainer = Trainer(
@@ -300,7 +301,7 @@ def test_epoch_scheduler_is_saved_at_step_validation_boundary(tmp_path: Path) ->
 def test_validation_restores_mode_after_failure(tmp_path: Path) -> None:
     trainer = Trainer(nn.Linear(2, 2), _dataset(), _dataset(), config=_base_config(tmp_path))
 
-    def fail(outputs: Any, targets: Any) -> None:
+    def fail(outputs: object, targets: object) -> None:
         raise RuntimeError('Deliberate validation failure')
 
     trainer.criterion = fail
@@ -355,7 +356,7 @@ def test_sigint_checkpoint_resumes_at_completed_batch(tmp_path: Path, interrupt_
     assert resumed.scheduler.state_dict() == reference.scheduler.state_dict()
 
 
-def test_one_progress_bar_spans_all_epochs(tmp_path: Path, monkeypatch: Any) -> None:
+def test_one_progress_bar_spans_all_epochs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     import importlib
     from unittest.mock import MagicMock
 
@@ -376,7 +377,7 @@ def test_one_progress_bar_spans_all_epochs(tmp_path: Path, monkeypatch: Any) -> 
 
 # Temporal
 
-def _batch() -> Dict[str, Any]:
+def _batch() -> BEVBatch:
     transforms = torch.eye(4).repeat(1, 2, 6, 1, 1)
     transforms[..., 2, 3] = 10
     return {
@@ -395,7 +396,17 @@ def _batch() -> Dict[str, Any]:
 
 def test_history_has_no_gradient_and_preserves_frozen_batch_norm() -> None:
     torch.manual_seed(5)
-    model = BEVFormer(ModelConfig(model_dim=16, bev_shape=(4, 4), num_object_queries=4, num_decoder_layers=1, ffn_dim=32, decoder_ffn_dim=32, freeze_batch_norm=True, encoder_dropout=0., decoder_dropout=0.))
+    model = BEVFormer(ModelConfig(
+        model_dim=16,
+        bev_shape=(4, 4),
+        num_object_queries=4,
+        num_decoder_layers=1,
+        ffn_dim=32,
+        decoder_ffn_dim=32,
+        freeze_batch_norm=True,
+        encoder_dropout=0.,
+        decoder_dropout=0.
+    ))
     batch = _batch()
     model.train()
     before = model.image_encoder.backbone.bn1.running_mean.clone()
@@ -431,7 +442,7 @@ def test_temporal_autocast_preserves_dtype_gradients_and_batch_norm(dtype: torch
     batch['images'] = batch['images'].detach().requires_grad_()
     observed = []
 
-    def record(module: nn.Module, inputs: Any, output: Tensor) -> None:
+    def record(module: nn.Module, inputs: object, output: Tensor) -> None:
         observed.append((output.dtype, output.requires_grad))
 
     handle = model.image_encoder.backbone.conv1.register_forward_hook(record)
@@ -516,11 +527,11 @@ class ScalarDetector(nn.Module):
         self.image_encoder = SimpleNamespace(backbone=SimpleNamespace(initialization={'source': 'test'}))
         self.detection_head = SimpleNamespace(decode=self.decode)
 
-    def forward(self, images: Tensor, only_bev: bool = False, **kwargs: Any) -> Any:
+    def forward(self, images: Tensor, only_bev: bool = False, **kwargs: object) -> Tuple[Dict[str, Tensor], Tensor]:
         values = self.dropout(images[:, 0, 0, 0, 0]) * self.weight
         return {'value': values}, values.detach()
 
-    def decode(self, outputs: Dict[str, Tensor]) -> Any:
+    def decode(self, outputs: Dict[str, Tensor]) -> List[Dict[str, Tensor]]:
         return [{
             'boxes': torch.tensor([[0., 0., 0., 1., 1., 1., 0.]]),
             'labels': torch.tensor([0]),
@@ -529,7 +540,7 @@ class ScalarDetector(nn.Module):
 
 
 class SquaredLoss(nn.Module):
-    def forward(self, predictions: Dict[str, Tensor], targets: Any) -> Dict[str, Tensor]:
+    def forward(self, predictions: Dict[str, Tensor], targets: object) -> Dict[str, Tensor]:
         loss = predictions['value'].square().mean()
         return {'loss': loss, 'loss_cls': loss, 'loss_bbox': loss * 0}
 
@@ -668,7 +679,7 @@ def test_scheduler_uses_optimizer_steps_with_accumulation(tmp_path: Path, interv
 
 
 def test_mid_epoch_resume_matches_uninterrupted_dropout_run(tmp_path: Path) -> None:
-    data = DataConfig(history_frames=1, image_size=(32, 32))
+    data_config = DataConfig(history_frames=1, image_size=(32, 32))
     dataset = TemporalSamples(5, varied=True)
     config = _bevformer_config(
         tmp_path,
@@ -680,19 +691,33 @@ def test_mid_epoch_resume_matches_uninterrupted_dropout_run(tmp_path: Path) -> N
         eval_steps=1
     )
     set_seed(config.seed, deterministic=False)
-    full = AnalyticTrainer(ScalarDetector(0.25), dataset, dataset, data, config=config, device='cpu')
+    full = AnalyticTrainer(
+        model=ScalarDetector(0.25),
+        train_dataset=dataset,
+        val_dataset=dataset,
+        data_config=data_config,
+        config=config,
+        device='cpu'
+    )
     full.train()
     set_seed(config.seed, deterministic=False)
     interrupted = AnalyticTrainer(
-        ScalarDetector(0.25),
-        dataset,
-        dataset,
-        data,
+        model=ScalarDetector(0.25),
+        train_dataset=dataset,
+        val_dataset=dataset,
+        data_config=data_config,
         config=replace(config, max_optimizer_steps=1),
         device='cpu'
     )
     interrupted.train()
-    resumed = AnalyticTrainer(ScalarDetector(0.25), dataset, dataset, data, config=config, device='cpu')
+    resumed = AnalyticTrainer(
+        model=ScalarDetector(0.25),
+        train_dataset=dataset,
+        val_dataset=dataset,
+        data_config=data_config,
+        config=config,
+        device='cpu'
+    )
     resumed.load_checkpoint(interrupted.checkpoint_path)
     assert resumed._batch_offset == 2
     resumed.train()
@@ -766,10 +791,10 @@ def test_actual_bevformer_training_and_evaluation(tmp_path: Path, device: str, p
 def test_fp16_overflow_skips_parameter_and_scheduler_updates(tmp_path: Path) -> None:
     dataset = TemporalSamples()
     trainer = AnalyticTrainer(
-        ScalarDetector(),
-        dataset,
-        dataset,
-        DataConfig(history_frames=1, image_size=(32, 32)),
+        model=ScalarDetector(),
+        train_dataset=dataset,
+        val_dataset=dataset,
+        data_config=DataConfig(history_frames=1, image_size=(32, 32)),
         config=replace(
             _bevformer_config(
                 tmp_path,
@@ -847,10 +872,10 @@ class StochasticSamples(TemporalSamples):
 
 def test_validation_does_not_consume_training_rng(tmp_path: Path) -> None:
     trainer = AnalyticTrainer(
-        ScalarDetector(),
-        TemporalSamples(),
-        StochasticSamples(),
-        DataConfig(history_frames=1, image_size=(32, 32)),
+        model=ScalarDetector(),
+        train_dataset=TemporalSamples(),
+        val_dataset=StochasticSamples(),
+        data_config=DataConfig(history_frames=1, image_size=(32, 32)),
         config=_bevformer_config(tmp_path),
         device='cpu'
     )
@@ -898,7 +923,7 @@ def test_overfit_resume_rebuilds_trainer_and_continues_next_frame(
             device='cpu'
         )
 
-    def measure(*args: Any) -> Dict[str, float]:
+    def measure(*args: object) -> Dict[str, float]:
         return {'loss': 1., 'loss_cls': 1., 'loss_bbox': 1., 'matched_xy_error_m': 1., 'matched_recall_2m': 1., 'matched_class_accuracy': 1.}
 
     monkeypatch.setattr('src.engine.overfit.measure_overfit', measure)
@@ -950,7 +975,7 @@ def test_resume_rejects_legacy_or_changed_loss_objective(tmp_path: Path) -> None
         trainer.load_checkpoint(str(path))
 
 
-def test_progress_and_console_keep_full_disk_diagnostics(tmp_path: Path, monkeypatch: Any, capsys: Any) -> None:
+def test_progress_and_console_keep_full_disk_diagnostics(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
     import importlib
     from unittest.mock import MagicMock
 
@@ -1058,7 +1083,7 @@ def test_second_sigint_forces_exit_and_restores_handler(tmp_path: Path) -> None:
     assert not Path(trainer.checkpoint_path).exists()
 
 
-def test_resumed_progress_uses_global_batch_position(tmp_path: Path, monkeypatch: Any) -> None:
+def test_resumed_progress_uses_global_batch_position(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     import importlib
     from unittest.mock import MagicMock
 
@@ -1397,7 +1422,6 @@ def _ddp_worker(rank: int, directory: str, backend: str, actual_model: bool) -> 
 
         with pytest.raises(RuntimeError, match='evaluation failure'):
             full._on_rank_zero(failure)
-
     finally:
         dist.destroy_process_group()
 

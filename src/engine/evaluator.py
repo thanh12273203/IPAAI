@@ -1,14 +1,16 @@
+import hashlib
 import json
 import math
-from dataclasses import asdict, replace
+import os
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
-from typing import Optional, Union
+from typing import Any, Dict, Optional, Union
 
 import cv2
 
 import torch
 
-from . import TemporalBEVState
+from .temporal import TemporalBEVState
 from ..configs import DataConfig, ModelConfig
 from ..models import BEVFormer
 from ..utils.data import (
@@ -19,6 +21,111 @@ from ..utils.data import (
     move_batch_to_device
 )
 from ..utils.viz import _bev_camera_frame, _comparison_frame
+
+
+@dataclass(frozen=True)
+class BEVFormerInference:
+    """
+    Shared frozen detector, chronological dataset, and checkpoint provenance.
+
+    Notes
+    -----
+    `model` is in evaluation mode with frozen parameters, but its forward remains
+    differentiable with respect to images. `data_config` uses one current frame
+    per sample. Callers create their own `TemporalBEVState` for each evaluation arm.
+    """
+
+    model: BEVFormer
+    dataset: NuScenesDataset
+    data_config: DataConfig
+    metadata: Dict[str, Any]
+
+
+def load_bevformer_inference(
+    checkpoint_path: Union[str, Path],
+    *,
+    device: str = 'cpu',
+    dataroot: Optional[Union[str, Path]] = None,
+    score_threshold: Optional[float] = None,
+    expected_sha256: Optional[str] = None
+) -> BEVFormerInference:
+    """
+    Load a frozen detector and chronological validation data from saved settings.
+
+    Parameters
+    ----------
+    checkpoint_path : str or Path
+        Explicit full trainer checkpoint, including model/data contract.
+    device : str
+        Model device; weights and inference inputs use FP32 by default.
+    dataroot : str or Path, optional
+        Override only the location of the saved dataset.
+    score_threshold : float, optional
+        Explicit visualization override. By default preserve the saved metric
+        decoding threshold; never inherit a video display threshold implicitly.
+    expected_sha256 : str, optional
+        Frozen experiment checkpoint digest. A mismatch fails before loading.
+
+    Returns
+    -------
+    BEVFormerInference
+        Strictly loaded model, current-frame dataset, resolved data settings,
+        and checkpoint identity. No optimizer restoration or weight downloads.
+    """
+    checkpoint_path = Path(checkpoint_path)
+    if score_threshold is not None and (not math.isfinite(score_threshold) or not 0 <= score_threshold <= 1):
+        raise ValueError("`score_threshold` must be finite and within [0, 1].")
+
+    with checkpoint_path.open('rb') as stream:
+        before = os.fstat(stream.fileno())
+        digest = hashlib.file_digest(stream, 'sha256').hexdigest()
+        if expected_sha256 is not None and digest != expected_sha256:
+            raise ValueError("Checkpoint SHA256 does not match the frozen experiment.")
+
+        stream.seek(0)
+        checkpoint = torch.load(stream, map_location='cpu', weights_only=True)
+        after = os.fstat(stream.fileno())
+
+    if (before.st_size, before.st_mtime_ns) != (after.st_size, after.st_mtime_ns):
+        raise ValueError("Checkpoint changed while loading; use a stable checkpoint.")
+    if checkpoint.get('format') != 'bevformer_trainer_v1':
+        raise ValueError("Use a full checkpoint from BEVFormer/checkpoints, not bare weights from best/.")
+
+    contract = checkpoint['contract']
+    model_config = ModelConfig(**contract['model'])
+    if score_threshold is not None:
+        model_config = replace(model_config, detection_score_threshold=score_threshold)
+
+    data_config = replace(DataConfig(**contract['data']), history_frames=0, batch_size=1, num_workers=0)
+    if dataroot is not None:
+        data_config = replace(data_config, dataroot=str(dataroot))
+
+    model_config.validate_data_config(data_config)
+    manifest = SceneSplitManifest.from_dict(contract['val_dataset']['manifest'])
+    dataset = NuScenesDataset(
+        data_config.dataroot,
+        manifest,
+        split='validation',
+        history_frames=0,
+        image_transform=ImagePreprocessor(data_config.image_size, mean=data_config.mean, std=data_config.std),
+        filter_empty_boxes=data_config.filter_empty_boxes
+    )
+    model = BEVFormer(model_config, initialize_backbone=False)
+    model.load_state_dict(checkpoint['model_state_dict'], strict=True)
+    model.to(torch.device(device)).eval().requires_grad_(False)
+    return BEVFormerInference(
+        model,
+        dataset,
+        data_config,
+        {
+            'checkpoint': str(checkpoint_path.resolve()),
+            'checkpoint_sha256': digest,
+            'optimizer_step': checkpoint.get('optimizer_step'),
+            'epoch': checkpoint.get('epoch'),
+            'model': asdict(model_config),
+            'data': asdict(data_config)
+        }
+    )
 
 
 def export_comparison_video(
@@ -82,57 +189,35 @@ def export_comparison_video(
     if output_path.exists() or output_path.with_suffix('.json').exists():
         raise FileExistsError(f"Output already exists: {output_path}")
 
-    checkpoint = torch.load(checkpoint_path, map_location='cpu', weights_only=True)
-    if checkpoint.get('format') != 'bevformer_trainer_v1':
-        raise ValueError("Use a full checkpoint from BEVFormer/checkpoints, not bare weights from best/.")
-
-    contract = checkpoint['contract']
-    model_config = replace(ModelConfig(**contract['model']), detection_score_threshold=score_threshold)
-    data_config = replace(DataConfig(**contract['data']), history_frames=0, batch_size=1, num_workers=0)
-    if dataroot is not None:
-        data_config = replace(data_config, dataroot=str(dataroot))
-
-    model_config.validate_data_config(data_config)
-    manifest = SceneSplitManifest.from_dict(contract['val_dataset']['manifest'])
+    inference = load_bevformer_inference(
+        checkpoint_path,
+        device=device,
+        dataroot=dataroot,
+        score_threshold=score_threshold
+    )
+    model, dataset, data_config = inference.model, inference.dataset, inference.data_config
+    manifest = dataset.manifest
     references = sorted(manifest.validation_scenes, key=lambda value: value.name)
     selected = next((value for value in references if scene in (value.name, value.token)), None) if scene else next(iter(references), None)
     if selected is None:
         raise ValueError(f"No matching validation scene: {scene!r}")
 
-    print(f"Checkpoint: {checkpoint_path} | update {checkpoint.get('optimizer_step')} | device {device}", flush=True)
-    print(f"Loading validation data for {selected.name}...", flush=True)
-    dataset = NuScenesDataset(
-        data_config.dataroot,
-        manifest,
-        split='validation',
-        history_frames=0,
-        image_transform=ImagePreprocessor(data_config.image_size, mean=data_config.mean, std=data_config.std),
-        filter_empty_boxes=data_config.filter_empty_boxes
-    )
     indices = [index for index, token in enumerate(dataset.sample_tokens) if dataset.samples[token]['scene_token'] == selected.token]
     indices = indices[:max_frames]
     if not indices:
         raise ValueError("Selected scene has no frames.")
 
-    model = BEVFormer(model_config, initialize_backbone=False)
-    model.load_state_dict(checkpoint['model_state_dict'], strict=True)
-    model.to(torch.device(device)).eval()
     metadata = {
-        'checkpoint': str(checkpoint_path.resolve()),
-        'optimizer_step': checkpoint.get('optimizer_step'),
-        'epoch': checkpoint.get('epoch'),
+        **inference.metadata,
         'scene': asdict(selected),
         'device': device,
         'precision': 'fp32',
         'fps': fps,
         'score_threshold': score_threshold,
         'layout': layout,
-        'model': asdict(model_config),
-        'data': asdict(data_config),
         'protocol': "chronological; filtered ground truth; solid GT / dashed predictions",
         'frames': []
     }
-    del checkpoint
     state = TemporalBEVState()
     writer = None
     output_path.parent.mkdir(parents=True, exist_ok=True)

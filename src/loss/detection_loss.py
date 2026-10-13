@@ -99,7 +99,14 @@ class DetectionLoss(nn.Module):
                     raise ValueError("Auxiliary class and box tensors must be provided together.")
 
                 if classes is not None:
-                    if classes.ndim != 4 or boxes.ndim != 4 or classes.shape[0] < 1 or classes.shape[0] != boxes.shape[0] or classes.shape[1:] != predictions['class_logits'].shape or boxes.shape[1:] != predictions['box_predictions'].shape:
+                    if (
+                        classes.ndim != 4
+                        or boxes.ndim != 4
+                        or classes.shape[0] < 1
+                        or classes.shape[0] != boxes.shape[0]
+                        or classes.shape[1:] != predictions['class_logits'].shape
+                        or boxes.shape[1:] != predictions['box_predictions'].shape
+                    ):
                         raise ValueError("Auxiliary predictions must have matching `[L, B, Q, C]` shapes.")
                     if not torch.equal(classes[-1], predictions['class_logits']) or not torch.equal(boxes[-1], predictions['box_predictions']):
                         raise ValueError("Final auxiliary layer must equal final predictions.")

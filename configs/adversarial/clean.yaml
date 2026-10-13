@@ -1,0 +1,9 @@
+evaluation:
+  manifest_path: configs/adversarial/scenes.json
+  source_path: logs/adversarial/bevformer_r50_epoch16/frozen/source.json
+  subset: smoke
+  device: cpu
+  cpu_threads: 2
+  dataroot: null
+  output_dir: outputs/adversarial/bevformer_r50_epoch16
+  logging_dir: logs/adversarial/bevformer_r50_epoch16

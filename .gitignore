@@ -7,10 +7,11 @@ data/*
 !data/.gitkeep
 docker/*
 venv/*
-AGENTS.md
 *copy*
 /logs/pretrained/
 /logs/**/*.pt
 /logs/**/*.json
 /logs/**/*.jsonl
+/outputs/**/*.csv
 /outputs/**/*.json
+/outputs/adversarial/**/predictions/

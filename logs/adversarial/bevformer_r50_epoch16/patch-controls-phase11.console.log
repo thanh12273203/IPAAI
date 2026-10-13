@@ -1,0 +1,20 @@
+Clean history ready: 30 preceding frames
+classification_front: objective 0.191088 -> 0.192787
+classification_front_random_texture: objective 0.191088 -> 0.190815
+classification_front_constant_color: objective 0.191088 -> 0.192029
+classification_joint: objective 0.191088 -> 0.194474
+classification_joint_random_texture: objective 0.191088 -> 0.190556
+classification_joint_constant_color: objective 0.191088 -> 0.192078
+planar_center_front: objective 1.411322 -> 1.411322
+planar_center_front_random_texture: objective 1.411322 -> 1.295968
+planar_center_front_constant_color: objective 1.411322 -> 1.389605
+planar_center_joint: objective 1.411322 -> 1.595144
+planar_center_joint_random_texture: objective 1.411322 -> 0.866579
+planar_center_joint_constant_color: objective 1.411322 -> 1.261405
+orientation_front: objective 1.018521 -> 1.990245
+orientation_front_random_texture: objective 1.018521 -> 1.057959
+orientation_front_constant_color: objective 1.018521 -> 1.222523
+orientation_joint: objective 1.018521 -> 1.999105
+orientation_joint_random_texture: objective 1.018521 -> 1.321525
+orientation_joint_constant_color: objective 1.018521 -> 1.933587
+Patch diagnostic saved to outputs/adversarial/bevformer_r50_epoch16/patch-controls-phase11/report.json

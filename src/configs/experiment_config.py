@@ -81,7 +81,15 @@ class BEVFormerExperiment:
             if not isinstance(getattr(result, name), str) or not getattr(result, name):
                 raise ValueError(f"Experiment `{name}` must be a nonempty string.")
 
-        if result.wall_time_budget_hours is not None and (type(result.wall_time_budget_hours) not in (int, float) or not math.isfinite(result.wall_time_budget_hours) or result.wall_time_budget_hours <= 0):
+        if (
+            result.wall_time_budget_hours is not None
+            and (
+                type(result.wall_time_budget_hours)
+                not in (int, float) or
+                not math.isfinite(result.wall_time_budget_hours)
+                or result.wall_time_budget_hours <= 0
+            )
+        ):
             raise ValueError("wall_time_budget_hours must be positive and finite or null.")
 
         if result.cpu_precision != 'fp32':

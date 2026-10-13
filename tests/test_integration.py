@@ -23,6 +23,7 @@ from src.utils.geometry import (
     project_ego_points,
     warp_previous_bev
 )
+from src.contracts import NuScenesSample
 
 
 # nuScenes integration
@@ -68,7 +69,7 @@ def real_dataset(real_dataroot: Path) -> Iterator[NuScenesDataset]:
 
 
 @pytest.fixture(scope='module', params=[0, 3], ids=['first', 'with_history'])
-def real_sample(request: pytest.FixtureRequest, real_dataset: NuScenesDataset) -> Dict[str, Any]:
+def real_sample(request: pytest.FixtureRequest, real_dataset: NuScenesDataset) -> NuScenesSample:
     return real_dataset[request.param]
 
 
@@ -104,7 +105,7 @@ def test_real_manifest_uses_official_training_scenes(real_dataroot: Path) -> Non
 
 def test_real_keyframes_history_and_annotations(
     real_dataset: NuScenesDataset,
-    real_sample: Dict[str, Any]
+    real_sample: NuScenesSample
 ) -> None:
     from nuscenes.eval.detection.utils import category_to_detection_name
 
@@ -163,7 +164,7 @@ def test_real_keyframes_history_and_annotations(
 
 def test_real_rgb_resize_and_intrinsics(
     real_dataset: NuScenesDataset,
-    real_sample: Dict[str, Any]
+    real_sample: NuScenesSample
 ) -> None:
     transform = real_dataset.image_transform
     mean = torch.tensor(transform.mean).view(3, 1, 1)
@@ -199,7 +200,7 @@ def test_real_rgb_resize_and_intrinsics(
 
 def test_real_projection_matches_devkit(
     real_dataset: NuScenesDataset,
-    real_sample: Dict[str, Any]
+    real_sample: NuScenesSample
 ) -> None:
     from nuscenes.utils.geometry_utils import view_points
 
@@ -273,7 +274,7 @@ def test_real_projection_matches_devkit(
 
 def test_real_ego_motion_warps_coordinate_features(
     real_dataset: NuScenesDataset,
-    real_sample: Dict[str, Any]
+    real_sample: NuScenesSample
 ) -> None:
     poses = pose_to_matrix(**real_sample['ego_poses'])
     previous, current = poses[-2:-1], poses[-1:]

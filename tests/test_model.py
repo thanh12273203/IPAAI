@@ -853,7 +853,7 @@ def test_object_references_cover_bev_at_initialization() -> None:
 
 
 def test_full_checkpoint_construction_needs_no_external_weights(monkeypatch: pytest.MonkeyPatch) -> None:
-    def unexpected_download(*args: Any, **kwargs: Any) -> None:
+    def unexpected_download(*args: object, **kwargs: object) -> None:
         raise AssertionError("A full checkpoint restore must not download backbone weights.")
 
     monkeypatch.setattr(torch.hub, 'load_state_dict_from_url', unexpected_download)

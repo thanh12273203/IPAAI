@@ -14,6 +14,7 @@ from .nuscenes_splits import (
     load_scene_split_manifest,
     validate_scene_split_manifest
 )
+from ...contracts import NuScenesSample, RawTargets
 
 CAMERA_CHANNELS = (
     'CAM_FRONT',
@@ -214,7 +215,7 @@ class NuScenesDataset(Dataset):
     def __len__(self) -> int:
         return len(self.sample_tokens)
 
-    def __getitem__(self, index: int) -> Dict[str, Any]:
+    def __getitem__(self, index: int) -> NuScenesSample:
         """
         Load a target keyframe and masked same-scene history.
 
@@ -225,7 +226,7 @@ class NuScenesDataset(Dataset):
 
         Returns
         -------
-        Dict[str, Any]
+        NuScenesSample
             RGB images and intrinsics (optionally transformed), FP32 poses,
             current global targets, history validity, and sensor metadata.
         """
@@ -400,7 +401,7 @@ class NuScenesDataset(Dataset):
             'lidar_path': str(self._sensor_path(lidar, 'LIDAR_TOP'))
         }
 
-    def _targets(self, token: str) -> Dict[str, Any]:
+    def _targets(self, token: str) -> RawTargets:
         centers, sizes, rotations, labels, tokens = [], [], [], [], []
         for annotation in sorted(self.annotations[token], key=lambda record: record['token']):
             category = self._instance_categories[annotation['instance_token']]

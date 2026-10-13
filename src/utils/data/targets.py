@@ -1,10 +1,11 @@
-from typing import Any, Dict, Tuple
+from typing import Tuple
 
 import torch
 from torch import Tensor
 
 from ..geometry.frames import invert_transform, quaternion_to_matrix
 from ...configs.data_config import DataConfig
+from ...contracts import PreparedTargets, RawTargets
 
 
 def decode_boxes(encoded: Tensor, center_range: Tuple[float, ...]) -> Tensor:
@@ -44,10 +45,10 @@ def decode_boxes(encoded: Tensor, center_range: Tuple[float, ...]) -> Tensor:
 
 
 def prepare_detection_targets(
-    targets: Dict[str, Any],
+    targets: RawTargets,
     ego_to_global: Tensor,
     config: DataConfig
-) -> Dict[str, Any]:
+) -> PreparedTargets:
     """
     Convert global annotations into filtered current-ego detection targets.
 

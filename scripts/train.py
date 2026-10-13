@@ -212,7 +212,6 @@ def main(
         trainer.train()
         if rank == 0:
             print(f"Finished at optimizer update {trainer.optimizer_step}. Latest checkpoint: {trainer.checkpoint_path}", flush=True)
-
     finally:
         # Clean up distributed processing even when training fails
         cleanup_ddp()

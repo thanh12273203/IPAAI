@@ -279,7 +279,11 @@ class MultiScaleDeformableAttention(nn.Module):
                 raise ValueError("Queries, references, and features must be finite floating tensors on one device.")
 
         if reference_valid_mask is not None:
-            if reference_valid_mask.shape != (batch, queries, self.num_levels) or reference_valid_mask.dtype != torch.bool or reference_valid_mask.device != query.device:
+            if (
+                reference_valid_mask.shape != (batch, queries, self.num_levels)
+                or reference_valid_mask.dtype != torch.bool
+                or reference_valid_mask.device != query.device
+            ):
                 raise ValueError("Reference validity must be Boolean `[B, Q, L]` on the query device.")
 
         if reference_points.shape[-1] == 4 and (reference_points[..., 2:] <= 0).any():
@@ -288,7 +292,11 @@ class MultiScaleDeformableAttention(nn.Module):
             return self.output_proj(query[..., :1].expand(batch, 0, self.model_dim))
 
         if sampling_valid_mask is not None:
-            if sampling_valid_mask.shape != (batch, queries, self.num_levels, self.num_points) or sampling_valid_mask.dtype != torch.bool or sampling_valid_mask.device != query.device:
+            if (
+                sampling_valid_mask.shape != (batch, queries, self.num_levels, self.num_points)
+                or sampling_valid_mask.dtype != torch.bool
+                or sampling_valid_mask.device != query.device
+            ):
                 raise ValueError("Sampling validity must be Boolean `[B, Q, L, P]` on the query device.")
 
         references = reference_points.float()

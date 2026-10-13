@@ -1,0 +1,27 @@
+evaluation:
+  manifest_path: configs/adversarial/scenes.json
+  source_path: logs/adversarial/bevformer_r50_epoch16/frozen/source.json
+  subset: development
+  device: cpu
+  cpu_threads: 2
+  output_dir: outputs/adversarial/bevformer_r50_epoch16
+  logging_dir: logs/adversarial/bevformer_r50_epoch16
+patch:
+  scale: 0.2
+  match_distance: 2.0
+  near_depth: 0.1
+  constant_color: [0.5, 0.5, 0.5]
+optimization:
+  step_size: 0.00392156862745098
+  iterations: 20
+  restarts: 1
+  random_start: true
+  seed: 42
+sample:
+  scene: scene-0913
+  frame_index: 30
+# Optional multi-scene evaluation; null frame_indices scores every keyframe.
+# Explicit indices score only those frames while rebuilding preceding clean history.
+# schedule:
+#   scenes: [scene-0559, scene-0971]
+#   frame_indices: null

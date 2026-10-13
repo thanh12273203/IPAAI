@@ -1,5 +1,5 @@
 from functools import partial
-from typing import Any, Dict, List, Optional, Union
+from typing import Any, List, Optional, Union, cast
 
 import torch
 from torch import Tensor
@@ -11,6 +11,7 @@ from .transforms import ImagePreprocessor
 from ..batch import move_batch
 from ..geometry.frames import camera_from_reference_ego, pose_to_matrix, relative_transform
 from ...configs.data_config import DataConfig
+from ...contracts import BEVBatch, NuScenesSample
 
 
 def _stack(values: List[Any]) -> Any:
@@ -23,9 +24,9 @@ def _stack(values: List[Any]) -> Any:
 
 
 def bevformer_collate_fn(
-    samples: List[Dict[str, Any]],
+    samples: List[NuScenesSample],
     config: Optional[DataConfig] = None
-) -> Dict[str, Any]:
+) -> BEVBatch:
     """
     Collate temporal samples and prepare FP32 calibration and box targets.
 
@@ -110,7 +111,7 @@ def bevformer_collate_fn(
         prepare_detection_targets(sample['targets'], ego[index, -1], config)
         for index, sample in enumerate(samples)
     ]
-    return batch
+    return cast(BEVBatch, batch)
 
 
 def move_batch_to_device(batch: Any, device: Union[str, torch.device]) -> Any:

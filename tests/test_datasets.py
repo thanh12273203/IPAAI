@@ -773,7 +773,7 @@ def test_sample_selection_caches_raw_inputs_in_requested_order() -> None:
 
 
 @pytest.mark.parametrize('indices', [[], [1, 1], [0, 1, 2, 3, 4], [10]])
-def test_invalid_overfit_selection_is_rejected(indices: Any) -> None:
+def test_invalid_overfit_selection_is_rejected(indices: object) -> None:
     with pytest.raises(ValueError):
         select_overfit_samples(Samples(), indices)
 
@@ -891,7 +891,7 @@ def test_nuscenes_archive_extraction_and_path_safety(tmp_path: Path) -> None:
         extract_nuscenes_archive(archive, root)
 
 
-def test_nuscenes_download_resume_and_cache(tmp_path: Path, monkeypatch: Any) -> None:
+def test_nuscenes_download_resume_and_cache(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     import io
     import tarfile
 
@@ -911,7 +911,7 @@ def test_nuscenes_download_resume_and_cache(tmp_path: Path, monkeypatch: Any) ->
     partial.write_bytes(source.read_bytes()[:10])
     calls = []
 
-    def download(command: List[str], **kwargs: Any) -> SimpleNamespace:
+    def download(command: List[str], **kwargs: object) -> SimpleNamespace:
         calls.append(command)
         assert '--continue-at' in command
         assert 'private' not in ' '.join(command)
@@ -1128,3 +1128,78 @@ def test_video_evaluation_cli_uses_checkpoint_and_exports_synchronized_frames(da
 
     repeated = subprocess.run(command, cwd=repo, env=environment, capture_output=True, text=True, timeout=30)
     assert repeated.returncode != 0 and "Output already exists" in repeated.stderr
+
+
+def test_shared_inference_loader_preserves_predictions_and_metric_threshold(dataset_files: Tuple) -> None:
+    import hashlib
+
+    from src.engine import TemporalBEVState, load_bevformer_inference
+
+    root, manifest, _ = dataset_files
+    config = ModelConfig(
+        backbone='resnet18',
+        model_dim=16,
+        bev_shape=(4, 4),
+        num_object_queries=4,
+        num_encoder_layers=1,
+        num_decoder_layers=1,
+        ffn_dim=32,
+        decoder_ffn_dim=32
+    )
+    data = DataConfig(dataroot=str(root), image_size=(32, 32))
+    model = BEVFormer(config, initialize_backbone=False).eval()
+    checkpoint = root / 'inference.pt'
+    torch.save(
+        {
+            'format': 'bevformer_trainer_v1',
+            'model_state_dict': model.state_dict(),
+            'contract': {
+                'model': asdict(config),
+                'data': asdict(data),
+                'val_dataset': {'manifest': manifest.to_dict()}
+            }
+        },
+        checkpoint
+    )
+    digest = hashlib.sha256(checkpoint.read_bytes()).hexdigest()
+    inference = load_bevformer_inference(checkpoint, expected_sha256=digest)
+    assert inference.metadata['model']['detection_score_threshold'] == config.detection_score_threshold
+    assert inference.data_config.history_frames == 0
+    assert not inference.model.training
+    assert all(not parameter.requires_grad for parameter in inference.model.parameters())
+    batch = bevformer_collate_fn([inference.dataset[0]], inference.data_config)
+    # The dataset fixture's original cameras miss this BEV grid. Make pillar
+    # projections land inside the image so this test exercises image gradients.
+    batch['camera_from_ego'] = torch.eye(4).expand(1, 1, 6, 4, 4).clone()
+    batch['camera_from_ego'][..., 2, 3] = 60
+    batch['camera_intrinsics'] = torch.tensor([[8., 0., 16.], [0., 8., 16.], [0., 0., 1.]]).expand(1, 1, 6, 3, 3)
+    with torch.no_grad():
+        expected, _ = model(
+            images=batch['images'][:, -1],
+            camera_from_ego=batch['camera_from_ego'][:, -1],
+            camera_intrinsics=batch['camera_intrinsics'][:, -1],
+            current_ego_to_global=batch['ego_to_global'][:, -1]
+        )
+
+    clean = TemporalBEVState().forward(inference.model, batch)
+    original_clean = TemporalBEVState().forward(model, batch)
+    for name in ('class_logits', 'box_predictions'):
+        torch.testing.assert_close(original_clean[name], expected[name], rtol=0, atol=0)
+        torch.testing.assert_close(clean[name], expected[name], rtol=1e-5, atol=1e-6)
+
+    batch['images'].requires_grad_()
+    candidate = TemporalBEVState().candidate(inference.model, batch)
+    for name in ('class_logits', 'box_predictions'):
+        # Autograd can select different attention kernels than no-gradient inference.
+        torch.testing.assert_close(candidate.output[name], expected[name], rtol=1e-5, atol=1e-6)
+
+    gradient, = torch.autograd.grad(candidate.output['class_logits'].sum(), batch['images'])
+    assert torch.isfinite(gradient).all()
+    assert gradient.abs().sum() > 0
+    assert all(parameter.grad is None for parameter in inference.model.parameters())
+    with pytest.raises(ValueError, match='SHA256'):
+        load_bevformer_inference(checkpoint, expected_sha256='0' * 64)
+
+    display = load_bevformer_inference(checkpoint, score_threshold=0.3)
+    assert display.metadata['model']['detection_score_threshold'] == 0.3
+    assert inference.metadata['model']['detection_score_threshold'] == config.detection_score_threshold

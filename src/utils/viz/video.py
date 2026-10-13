@@ -1,5 +1,5 @@
 from pathlib import Path
-from typing import Any, Dict, Optional, Union
+from typing import Optional, Union
 
 import cv2
 import matplotlib.pyplot as plt
@@ -9,16 +9,17 @@ from matplotlib.figure import Figure
 
 import torch
 
-from . import _box_colors, plot_detection_comparison
+from .boxes import _box_colors, plot_detection_comparison
 from ._figure import _finish_figure
 from ..data import CAMERA_CHANNELS, DETECTION_CLASSES
 from ..geometry import box_corners, project_box_edges
 from ...configs import DataConfig
+from ...contracts import BEVBatch, DetectionData
 
 
 def _comparison_frame(
-    batch: Dict[str, Any],
-    prediction: Dict[str, Any],
+    batch: BEVBatch,
+    prediction: DetectionData,
     config: DataConfig,
     caption: str,
     score_threshold: float
@@ -93,8 +94,8 @@ def _comparison_frame(
 
 
 def _bev_camera_frame(
-    batch: Dict[str, Any],
-    prediction: Dict[str, Any],
+    batch: BEVBatch,
+    prediction: DetectionData,
     config: DataConfig,
     caption: str,
     score_threshold: float
@@ -130,8 +131,8 @@ def _bev_camera_frame(
 
 
 def plot_bev_camera_predictions(
-    batch: Dict[str, Any],
-    prediction: Dict[str, Any],
+    batch: BEVBatch,
+    prediction: DetectionData,
     config: DataConfig,
     *,
     caption: str = "BEV and six-camera predictions",
@@ -144,9 +145,9 @@ def plot_bev_camera_predictions(
 
     Parameters
     ----------
-    batch : Dict[str, Any]
+    batch : BEVBatch
         One collated frame with images `[1, T, 6, 3, H, W]` and ego calibration.
-    prediction : Dict[str, Any]
+    prediction : DetectionData
         Decoded ego-frame boxes `[N, 7]`, labels and scores, already filtered
         by the caller at `score_threshold`.
     config : DataConfig
