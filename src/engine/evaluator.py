@@ -4,7 +4,7 @@ import math
 import os
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
-from typing import Any, Dict, Optional, Union
+from typing import Any, Dict, List, Optional, Union
 
 import cv2
 
@@ -14,13 +14,16 @@ from .temporal import TemporalBEVState
 from ..configs import DataConfig, ModelConfig
 from ..models import BEVFormer
 from ..utils.data import (
+    CAMERA_CHANNELS,
+    AdversarialReplayDataset,
     ImagePreprocessor,
     NuScenesDataset,
     SceneSplitManifest,
     bevformer_collate_fn,
-    move_batch_to_device
+    move_batch_to_device,
+    replay_adversarial_observation
 )
-from ..utils.viz import _bev_camera_frame, _comparison_frame
+from ..utils.viz import _bev_camera_frame, _comparison_frame, render_adversarial_camera_comparison
 
 
 @dataclass(frozen=True)
@@ -261,3 +264,195 @@ def export_comparison_video(
 
     output_path.with_suffix('.json').write_text(json.dumps(metadata, indent=2) + '\n', encoding='utf-8')
     return output_path
+
+
+def export_adversarial_prediction_videos(
+    corpus: Path,
+    scenes: List[str],
+    output_dir: Path,
+    weights_path: Optional[Path] = None,
+    device: str = 'cpu',
+    score_threshold: float = 0.3,
+    dataroot: Optional[Path] = None,
+    fps: float = 2.0,
+    max_frames: Optional[int] = None
+) -> List[Path]:
+    """
+    Run saved best weights on clean and attacked CAM_FRONT video segments.
+
+    Parameters
+    ----------
+    corpus : Path
+        Completed, replayable isolated-frame attack corpus.
+    scenes : List[str]
+        Scene names or tokens; each scene starts with empty temporal memory.
+    output_dir : Path
+        MP4 and provenance destination. Existing exports are never overwritten.
+    weights_path : Path, optional
+        Bare state dictionary; defaults to the frozen training run's best save.
+    device : str
+        FP32 inference device.
+    score_threshold : float
+        Shared visualization confidence cutoff, applied after decoding.
+    dataroot : Path, optional
+        Override only the dataset location; source hashes must still match.
+    fps : float
+        Playback rate; two frames per second matches annotated keyframes.
+    max_frames : int, optional
+        Export only the first N frames, preserving their chronological history.
+
+    Returns
+    -------
+    List[Path]
+        Synchronized comparison MP4s at the selected playback rate.
+
+    Notes
+    -----
+    Both observations use the same clean history. Only the clean candidate is
+    committed. The attack is replayed unchanged, even when these best weights
+    differ from the checkpoint used to generate it. This is then a transfer
+    visualization, not the frozen corpus's original white-box evaluation.
+    """
+    if not 0 <= score_threshold <= 1:
+        raise ValueError("Score threshold must be between zero and one.")
+    if not math.isfinite(fps) or fps <= 0:
+        raise ValueError("Playback frame rate must be positive and finite.")
+    if max_frames is not None and (type(max_frames) is not int or max_frames < 1):
+        raise ValueError("Frame limit must be a positive integer.")
+    if not scenes or len(scenes) != len(set(scenes)):
+        raise ValueError("Select unique scene names or tokens.")
+
+    manifest = json.loads((corpus / 'manifest.json').read_text(encoding='utf-8'))
+    if manifest['provenance']['config']['protocol'] != 'isolated':
+        raise ValueError("This comparison currently supports isolated clean-history corpora only.")
+
+    source_path = manifest['provenance']['config']['evaluation']['source_path']
+    source = json.loads(Path(source_path).read_text(encoding='utf-8'))
+    checkpoint = Path(source['checkpoint_path'])
+    weights_path = weights_path or checkpoint.parent.parent / 'best' / checkpoint.name
+    if not weights_path.is_file():
+        raise FileNotFoundError("Best weights are missing; provide --weights-path explicitly.")
+
+    print("Loading checkpoint configuration and nuScenes metadata...", flush=True)
+    inference = load_bevformer_inference(
+        checkpoint,
+        device=device,
+        dataroot=dataroot,
+        expected_sha256=source['checkpoint_sha256']
+    )
+    model, dataset, config = inference.model, inference.dataset, inference.data_config
+    with weights_path.open('rb') as stream:
+        weights_digest = hashlib.file_digest(stream, 'sha256').hexdigest()
+        stream.seek(0)
+        weights = torch.load(stream, map_location='cpu', weights_only=True)
+
+    frozen_weights = model.state_dict()
+    same_weights = weights.keys() == frozen_weights.keys() and all(
+        torch.equal(value.cpu(), weights[name]) for name, value in frozen_weights.items()
+    )
+    model.load_state_dict(weights, strict=True)
+    del weights, frozen_weights
+    transform = ImagePreprocessor(config.image_size, mean=config.mean, std=config.std)
+    dataset.image_transform = transform.resize_rgb
+    replay = AdversarialReplayDataset(dataset, corpus, source['checkpoint_sha256'])
+    references = {item.name: item.token for item in dataset.manifest.validation_scenes}
+    selected = []
+    for scene in scenes:
+        if Path(scene).name != scene or scene in ('.', '..'):
+            raise ValueError("Scene must be a name or token, not a path.")
+
+        token = references.get(scene, scene)
+        positions = [i for i, record in enumerate(replay.records) if record['scene_token'] == token][:max_frames]
+        if not positions:
+            raise ValueError(f"Scene is absent from the attack corpus: {scene}")
+
+        destination = output_dir / f'{scene}-predictions.mp4'
+        if destination.exists() or destination.with_suffix('.json').exists():
+            raise FileExistsError(f"Comparison already exists: {destination}")
+
+        selected.append((scene, token, positions, destination))
+
+    camera = CAMERA_CHANNELS.index('CAM_FRONT')
+    output_dir.mkdir(parents=True, exist_ok=True)
+    results = []
+    for scene, token, positions, destination in selected:
+        state = TemporalBEVState()
+        writer = None
+        records = []
+        try:
+            with torch.no_grad(), torch.autocast(device_type=torch.device(device).type, enabled=False):
+                for position in positions:
+                    record = replay.records[position]
+                    clean = dataset[replay.indices[position]]
+                    attacked = replay_adversarial_observation(corpus, clean, record, 'pgd')
+                    batch = move_batch_to_device(bevformer_collate_fn([clean], config), torch.device(device))
+                    clean_batch = {**batch, 'images': transform.normalize(batch['images'][:, -1]).unsqueeze(1)}
+                    attack_batch = {
+                        **batch,
+                        'images': transform.normalize(attacked['images'].to(device)).unsqueeze(1)
+                    }
+                    clean_candidate = state.candidate(model, clean_batch)
+                    attack_candidate = state.candidate(model, attack_batch)
+                    predictions = (
+                        model.detection_head.decode(clean_candidate.output)[0],
+                        model.detection_head.decode(attack_candidate.output)[0]
+                    )
+                    frame = render_adversarial_camera_comparison(
+                        (clean['images'][0, camera], attacked['images'][0, camera]),
+                        predictions,
+                        batch,
+                        camera,
+                        f"{scene} | CAM_FRONT | frame {record['frame_index']} | clean history | best validation-loss weights",
+                        score_threshold
+                    )
+                    state.commit(clean_candidate)
+                    if writer is None:
+                        writer = cv2.VideoWriter(
+                            str(destination),
+                            cv2.VideoWriter_fourcc(*'mp4v'),
+                            fps,
+                            (frame.shape[1], frame.shape[0])
+                        )
+                        if not writer.isOpened():
+                            raise RuntimeError("Could not open MP4 encoder.")
+
+                    writer.write(frame)
+                    records.append({
+                        'sample_token': record['sample_token'],
+                        'timestamp': record['timestamp'],
+                        'predictions': {
+                            arm: {key: value.cpu().tolist() for key, value in prediction.items()}
+                            for arm, prediction in zip(('clean', 'pgd'), predictions)
+                        }
+                    })
+                    print(f"{scene}: exported {len(records)}/{len(positions)} frames", flush=True)
+        except BaseException:
+            if writer is not None:
+                writer.release()
+                writer = None
+
+            destination.unlink(missing_ok=True)
+            raise
+        finally:
+            if writer is not None:
+                writer.release()
+
+        metadata = {
+            'corpus': str(corpus),
+            'attack_checkpoint_sha256': source['checkpoint_sha256'],
+            'inference_weights': str(weights_path),
+            'inference_weights_sha256': weights_digest,
+            'same_weights_as_attack_model': same_weights,
+            'scene_token': token,
+            'camera': 'CAM_FRONT',
+            'protocol': 'isolated_clean_history',
+            'precision': 'fp32',
+            'device': device,
+            'fps': fps,
+            'score_threshold': score_threshold,
+            'frames': records
+        }
+        destination.with_suffix('.json').write_text(json.dumps(metadata, indent=2) + '\n', encoding='utf-8')
+        results.append(destination)
+
+    return results

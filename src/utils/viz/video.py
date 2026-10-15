@@ -1,5 +1,5 @@
 from pathlib import Path
-from typing import Optional, Union
+from typing import Optional, Tuple, Union
 
 import cv2
 import matplotlib.pyplot as plt
@@ -8,9 +8,10 @@ from matplotlib.backends.backend_agg import FigureCanvasAgg
 from matplotlib.figure import Figure
 
 import torch
+from torch import Tensor
 
-from .boxes import _box_colors, plot_detection_comparison
 from ._figure import _finish_figure
+from .boxes import _box_colors, plot_detection_comparison
 from ..data import CAMERA_CHANNELS, DETECTION_CLASSES
 from ..geometry import box_corners, project_box_edges
 from ...configs import DataConfig
@@ -172,3 +173,82 @@ def plot_bev_camera_predictions(
     axis.axis('off')
     figure.subplots_adjust(left=0, right=1, bottom=0, top=1)
     return _finish_figure(figure, savefig, show)
+
+
+def render_adversarial_camera_comparison(
+    images: Tuple[Tensor, Tensor],
+    predictions: Tuple[DetectionData, DetectionData],
+    batch: BEVBatch,
+    camera_index: int,
+    caption: str,
+    score_threshold: float
+) -> np.ndarray:
+    """
+    Render clean and attacked camera RGB with projected model detections.
+
+    Parameters
+    ----------
+    images : Tuple[Tensor, Tensor]
+        Clean and attacked RGB `[3, H, W]` in `[0, 1]`, before normalization.
+    predictions : Tuple[DetectionData, DetectionData]
+        Clean and attacked detections with metric ego-frame boxes.
+    batch : BEVBatch
+        Current-frame calibration; projection uses FP32 geometry.
+    camera_index : int
+        Selected camera in the six-camera batch.
+    caption : str
+        Scene/frame information displayed above both panels.
+    score_threshold : float
+        Identical minimum confidence for both panels.
+
+    Returns
+    -------
+    ndarray
+        BGR uint8 video frame. Class colors are shared across panels; labels
+        include class names and confidence scores for visible detections.
+    """
+    height, width = images[0].shape[-2:]
+    canvas = np.full((height + 80, width * 2, 3), 24, dtype=np.uint8)
+    cv2.putText(canvas, caption, (12, 25), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (240, 240, 240), 1, cv2.LINE_AA)
+    titles = ("Original | best-model predictions", "PGD attacked | best-model predictions")
+    for column, (rgb, prediction, title) in enumerate(zip(images, predictions, titles)):
+        pixels = rgb.detach().cpu().permute(1, 2, 0).numpy()[:, :, ::-1]
+        tile = np.ascontiguousarray(np.rint(pixels * 255).clip(0, 255).astype(np.uint8))
+        keep = prediction['scores'] >= score_threshold
+        boxes = prediction['boxes'][keep].detach().float().cpu()
+        labels = prediction['labels'][keep].detach().cpu()
+        scores = prediction['scores'][keep].detach().cpu()
+        segments, visible = project_box_edges(
+            box_corners(boxes),
+            batch['camera_from_ego'][0, -1, camera_index:camera_index + 1].cpu(),
+            batch['camera_intrinsics'][0, -1, camera_index:camera_index + 1].cpu(),
+            (height, width)
+        )
+        count = 0
+        for index, color in enumerate(_box_colors(labels, len(boxes), 'white')):
+            edges = segments[0, index][visible[0, index]].numpy()
+            if not len(edges):
+                continue
+
+            count += 1
+            bgr = tuple(round(channel * 255) for channel in color[:3][::-1])
+            for start, end in edges:
+                cv2.line(tile, tuple(np.rint(start).astype(int)), tuple(np.rint(end).astype(int)), bgr, 2, cv2.LINE_AA)
+
+            x, y = np.rint(edges.reshape(-1, 2).min(axis=0)).astype(int)
+            label = f"{DETECTION_CLASSES[int(labels[index])]} {float(scores[index]):.2f}"
+            cv2.putText(tile, label, (max(0, x), max(15, y)), cv2.FONT_HERSHEY_SIMPLEX, 0.45, bgr, 1, cv2.LINE_AA)
+
+        canvas[80:, column * width:(column + 1) * width] = tile
+        cv2.putText(
+            canvas,
+            f"{title} | {count} visible | score >= {score_threshold:g}",
+            (column * width + 12, 60),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            0.55,
+            (240, 240, 240),
+            1,
+            cv2.LINE_AA
+        )
+
+    return canvas

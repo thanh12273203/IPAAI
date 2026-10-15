@@ -1,5 +1,0 @@
-Patch evaluation 1/4: scene-0559 frame 0, no_multiview_support
-Patch evaluation 2/4: scene-0559 frame 30, no_multiview_support
-Patch evaluation 3/4: scene-0971 frame 0, no_eligible_front_target
-Patch evaluation 4/4: scene-0971 frame 30, no_eligible_front_target
-Patch diagnostic saved to outputs/adversarial/bevformer_r50_epoch16/patch-metrics-phase11/metrics.json

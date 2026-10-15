@@ -1,25 +1,24 @@
+import csv
 import hashlib
 import json
 import os
+import platform
 import random
 import tempfile
 import time
-from dataclasses import asdict, replace
+from dataclasses import asdict
 from pathlib import Path
 from typing import Any, Dict, Tuple, Union
 
-import numpy as np
 from nuscenes.utils.splits import create_splits_scenes
 
 import torch
-from torch import Tensor
 
-from .evaluator import load_bevformer_inference
-from .temporal import TemporalBEVCandidate, TemporalBEVState
-from ..attacks import FinalClassificationObjective, FixedLocalizationObjective, bounded_random_noise, evaluate_localization_targets, projected_gradient_ascent
-from ..configs import DataConfig, LossConfig, ModelConfig, PGDDiagnosticConfig
+from .evaluator import BEVFormerInference, load_bevformer_inference
+from .temporal import TemporalBEVState
+from ..configs import DataConfig, ModelConfig, RobustnessEvaluationConfig
 from ..utils import NuScenesDetectionMetrics
-from ..utils.data import CAMERA_CHANNELS, ImagePreprocessor, SceneSplitManifest, bevformer_collate_fn, move_batch_to_device
+from ..utils.data import SceneSplitManifest, bevformer_collate_fn, move_batch_to_device
 
 
 def _json_bytes(payload: Dict[str, Any]) -> bytes:
@@ -215,219 +214,158 @@ def load_adversarial_experiment(
     return source, manifest
 
 
-def run_pgd_diagnostic(config: PGDDiagnosticConfig, run_name: str) -> Path:
+def _load_frozen_inference(source: Dict[str, Any], config: RobustnessEvaluationConfig) -> BEVFormerInference:
+    inference = load_bevformer_inference(
+        source['checkpoint_path'],
+        device=config.device,
+        dataroot=config.dataroot,
+        expected_sha256=source['checkpoint_sha256']
+    )
+    if inference.dataset.sample_tokens != source['contract']['val_dataset']['sample_tokens']:
+        raise ValueError("Installed sample order differs from the frozen detector dataset.")
+
+    return inference
+
+
+def _write_json(path: Path, payload: Dict[str, Any]) -> None:
+    temporary = path.with_suffix('.json.tmp')
+    temporary.write_text(json.dumps(payload, indent=2, allow_nan=False) + '\n', encoding='utf-8')
+    temporary.replace(path)
+
+
+def evaluate_clean_reference(config: RobustnessEvaluationConfig, run_name: str) -> Path:
     """
-    Compare clean, uniform noise, and PGD on one fixed development frame.
+    Evaluate complete frozen scenes and persist clean predictions and metrics.
 
     Parameters
     ----------
-    config : PGDDiagnosticConfig
-        Frozen source, selected frame, explicit clean warmup, and PGD settings.
+    config : RobustnessEvaluationConfig
+        Source/partition paths, selected subset, device, and artifact roots.
     run_name : str
-        New run name used under logs, outputs, and canonical attack data.
+        New single-component directory name shared by logs and outputs.
 
     Returns
     -------
     Path
-        Diagnostic report with paired one-frame metrics, objective trace,
-        achieved budget, perturbation provenance, runtime, and GPU memory.
+        Completed metrics JSON. Predictions use current-ego metric boxes and
+        include paired prepared targets, not official global-frame submissions.
 
     Notes
     -----
-    This is an isolated-frame diagnostic, not a full corpus generator. No trial
-    commits temporal state. Failures retain a failed status and must be rerun
-    under a new name. Only the selected perturbation is saved as FP32 deltas.
+    Runs FP32 chronological inference with fresh state, no undocumented warmup,
+    and saved decoding thresholds. Metrics pool all selected frames. This uses
+    the same prepared-box diagnostic evaluator as training; NDS remains absent.
+    Existing runs are never overwritten. Failed runs retain an explicit status;
+    only a metrics file with `status='complete'` denotes a completed reference.
     """
-    if not run_name or Path(run_name).name != run_name or run_name in ('.', '..'):
-        raise ValueError("`run_name` must be a single directory name.")
+    if not isinstance(run_name, str) or not run_name or Path(run_name).name != run_name or run_name in ('.', '..'):
+        raise ValueError("`run_name` must be a nonempty directory name.")
 
-    evaluation = config.evaluation
-    output = Path(evaluation.output_dir) / run_name
-    logs = Path(evaluation.logging_dir) / run_name
-    artifacts = Path(config.artifact_dir) / run_name
-    if len({path.resolve() for path in (output, logs, artifacts)}) != 3:
-        raise ValueError("Output, log, and perturbation directories must be distinct.")
-    if any(path.exists() for path in (output, logs, artifacts)):
-        raise FileExistsError("Diagnostic run already exists; use a new name.")
+    output = Path(config.output_dir) / run_name
+    logs = Path(config.logging_dir) / run_name
+    if output.resolve() == logs.resolve():
+        raise ValueError("Log and result directories must be distinct.")
+    if output.exists() or logs.exists():
+        raise FileExistsError("Evaluation run already exists; use a new run name.")
 
-    source, partition = load_adversarial_experiment(evaluation.manifest_path, evaluation.source_path)
-    selected = next((scene for scene in partition['development_scenes'] if scene['name'] == config.scene), None)
-    if selected is None:
-        raise ValueError("Attack diagnostics must select a frozen development scene.")
+    source, partition = load_adversarial_experiment(config.manifest_path, config.source_path)
+    inference = _load_frozen_inference(source, config)
+    dataset = inference.dataset
 
-    inference = load_bevformer_inference(
-        source['checkpoint_path'],
-        device=evaluation.device,
-        dataroot=evaluation.dataroot,
-        expected_sha256=source['checkpoint_sha256']
-    )
-    model, dataset = inference.model, inference.dataset
-    if dataset.sample_tokens != source['contract']['val_dataset']['sample_tokens']:
-        raise ValueError("Installed validation sample identities/order differ from the checkpoint.")
+    references = partition[f'{config.subset}_scenes']
+    selected = {scene['token'] for scene in references}
+    indices = [index for index, token in enumerate(dataset.sample_tokens) if dataset.samples[token]['scene_token'] in selected]
+    tokens = [dataset.sample_tokens[index] for index in indices]
+    found = {dataset.samples[token]['scene_token'] for token in tokens}
+    if not tokens or found != selected:
+        raise ValueError("Every selected scene must contain its complete keyframe chain.")
 
-    indices = [index for index, token in enumerate(dataset.sample_tokens) if dataset.samples[token]['scene_token'] == selected['token']]
-    if config.frame_index >= len(indices):
-        raise ValueError("Selected frame is outside the complete development scene.")
-
-    preprocessor = ImagePreprocessor(inference.data_config.image_size, mean=inference.data_config.mean, std=inference.data_config.std)
-    dataset.image_transform = preprocessor.resize_rgb
-    device = torch.device(evaluation.device)
-    state = TemporalBEVState()
-    warmup_tokens, source_images = [], []
-    for index in indices[:config.frame_index + 1]:
-        sample = dataset[index]
-        for path, token in zip(sample['camera_paths'][-1], sample['camera_sample_data_tokens'][-1]):
-            with Path(path).open('rb') as stream:
-                digest = hashlib.file_digest(stream, 'sha256').hexdigest()
-
-            source_images.append({'sample_token': sample['sample_token'], 'camera_token': token, 'path': path, 'sha256': digest})
-
-        batch = move_batch_to_device(bevformer_collate_fn([sample], inference.data_config), device)
-        if index != indices[config.frame_index]:
-            state.forward(model, {**batch, 'images': preprocessor.normalize(batch['images'])})
-            warmup_tokens.append(sample['sample_token'])
-
-    rgb = batch['images'][:, -1].detach()
-    criterion = FinalClassificationObjective(LossConfig(**source['contract']['loss']), inference.data_config.center_range).eval()
-
-    def candidate(value: Tensor) -> TemporalBEVCandidate:
-        return state.candidate(model, {**batch, 'images': preprocessor.normalize(value).unsqueeze(1)})
-
-    if config.attack.objective != 'classification':
-        with torch.no_grad():
-            criterion = FixedLocalizationObjective(
-                clean_decoded=model.detection_head.decode(candidate(rgb).output)[0],
-                targets=batch['targets'][0],
-                center_range=inference.data_config.center_range,
-                objective=config.attack.objective,
-                match_distance=config.attack.localization_match_distance
-            )
-
-    def objective(value: Tensor) -> Tensor:
-        return criterion(candidate(value).output, batch['targets'])
-
-    for path in (output, logs, artifacts):
-        path.mkdir(parents=True, exist_ok=False)
-
-    _write_frozen_json(logs / 'config.json', asdict(config))
-    _write_frozen_json(logs / 'source.json', source)
-    _write_frozen_json(logs / 'environment.json', {
+    device = torch.device(config.device)
+    output.mkdir(parents=True, exist_ok=False)
+    logs.mkdir(parents=True, exist_ok=False)
+    predictions_dir = output / 'predictions'
+    predictions_dir.mkdir()
+    _write_json(logs / 'source.json', source)
+    _write_json(logs / 'config.json', {**asdict(config), 'run_name': run_name, 'resolved': inference.metadata, 'scenes': references})
+    _write_json(logs / 'environment.json', {
+        'python': platform.python_version(),
+        'platform': platform.platform(),
         'torch': str(torch.__version__),
         'cuda': torch.version.cuda,
         'device': str(device),
-        'precision': 'fp32',
+        'device_name': torch.cuda.get_device_name(device) if device.type == 'cuda' else platform.processor(),
         'cpu_threads': torch.get_num_threads(),
-        'device_name': torch.cuda.get_device_name(device) if device.type == 'cuda' else 'cpu'
+        'precision': 'fp32',
+        'matmul_precision': torch.get_float32_matmul_precision(),
+        'cudnn_allow_tf32': torch.backends.cudnn.allow_tf32,
+        'matmul_allow_tf32': torch.backends.cuda.matmul.allow_tf32
     })
+    _write_json(logs / 'status.json', {'status': 'running', 'expected_samples': len(tokens)})
+    metric = NuScenesDetectionMetrics()
+    state = TemporalBEVState()
     if device.type == 'cuda':
         torch.cuda.synchronize(device)
         torch.cuda.reset_peak_memory_stats(device)
 
-    started = time.perf_counter()
-    before = {name: tensor._version for name, tensor in model.state_dict(keep_vars=True).items()}
+    start = time.perf_counter()
+    completed = 0
+    temporary = predictions_dir / 'clean.jsonl.tmp'
     try:
-        no_eligible = isinstance(criterion, FixedLocalizationObjective) and not criterion.associations
-        result = projected_gradient_ascent(
-            rgb=rgb,
-            objective=objective,
-            config=replace(config.attack, epsilon=0.) if no_eligible else config.attack,
-            empty_targets=len(batch['targets'][0]['labels']) == 0
-        )
-        if no_eligible:
-            result = replace(result, status='no_eligible_targets')
-
-        noise = bounded_random_noise(rgb, config.attack)
-        selected_cameras = [CAMERA_CHANNELS.index(name) for name in config.attack.cameras]
-        delta = (result.rgb - rgb)[:, selected_cameras].cpu().numpy()
-        delta_path = artifacts / 'perturbations' / selected['token'] / f"{sample['sample_token']}.npz"
-        delta_path.parent.mkdir(parents=True)
-        temporary = delta_path.with_suffix('.npz.tmp')
-        with temporary.open('xb') as stream:
-            np.savez_compressed(stream, delta=delta)
-
-        temporary.rename(delta_path)
-        with np.load(delta_path, allow_pickle=False) as saved:
-            replay = rgb.clone()
-            replay[:, selected_cameras] += torch.from_numpy(saved['delta']).to(device)
-
-        torch.testing.assert_close(replay, result.rgb, rtol=0, atol=1e-7)
-        arms = {}
-        predictions = {}
-        with torch.no_grad(), torch.autocast(device_type=device.type, enabled=False):
-            original_output = candidate(result.rgb).output
-            replay_output = candidate(replay).output
-            for key in ('class_logits', 'box_predictions'):
-                torch.testing.assert_close(original_output[key], replay_output[key], rtol=1e-5, atol=1e-6)
-
-            for name, value in (('clean', rgb), ('random_noise', noise), ('pgd', replay)):
-                proposed = candidate(value)
-                decoded = model.detection_head.decode(proposed.output)
-                metric = NuScenesDetectionMetrics()
-                metric.update(batch['sample_tokens'], decoded, batch['targets'])
-                arms[name] = {
-                    'objective': float(criterion(proposed.output, batch['targets'])),
-                    'metrics': metric.compute(),
-                    'prediction_count': len(decoded[0]['boxes']),
-                    'linf': float((value - rgb).abs().max())
+        with temporary.open('x', encoding='utf-8') as stream, torch.no_grad(), torch.autocast(device_type=device.type, enabled=False):
+            for index in indices:
+                batch = bevformer_collate_fn([dataset[index]], config=inference.data_config)
+                moved = move_batch_to_device(batch, device)
+                prediction = inference.model.detection_head.decode(state.forward(inference.model, moved))[0]
+                prediction = {name: value.detach().cpu() for name, value in prediction.items()}
+                metric.update(batch['sample_tokens'], [prediction], batch['targets'])
+                record = {
+                    'sample_token': batch['sample_tokens'][0],
+                    'scene_token': batch['scene_tokens'][0],
+                    'timestamp': int(batch['timestamps'][0, -1]),
+                    'coordinate_frame': 'current_ego',
+                    'prediction': {name: value.tolist() for name, value in prediction.items()},
+                    'target': {name: batch['targets'][0][name].tolist() for name in ('boxes', 'labels')}
                 }
-                if isinstance(criterion, FixedLocalizationObjective):
-                    arms[name]['localization'] = evaluate_localization_targets(
-                        predictions=decoded[0],
-                        targets=batch['targets'][0],
-                        associations=criterion.associations,
-                        match_distance=config.attack.localization_match_distance
-                    )
+                stream.write(json.dumps(record, allow_nan=False) + '\n')
+                completed += 1
+                if completed == 1 or completed % 10 == 0 or completed == len(tokens):
+                    print(f"Clean {config.subset}: {completed}/{len(tokens)} frames", flush=True)
 
-                predictions[name] = {key: value.cpu().tolist() for key, value in decoded[0].items()}
-
-        if before != {name: tensor._version for name, tensor in model.state_dict(keep_vars=True).items()}:
-            raise RuntimeError("Model parameters or buffers changed during the diagnostic.")
-        if any(parameter.grad is not None for parameter in model.parameters()):
-            raise RuntimeError("The attack populated model parameter gradients.")
         if device.type == 'cuda':
             torch.cuda.synchronize(device)
 
-        record = {
+        metrics = metric.compute()
+        report = {
             'status': 'complete',
-            'attack_status': result.status,
-            'empty_targets': result.empty_targets,
+            'arm': 'clean',
+            'subset': config.subset,
             'checkpoint_sha256': source['checkpoint_sha256'],
             'contract_sha256': source['contract_sha256'],
-            'sample_token': sample['sample_token'],
-            'scene': selected,
-            'frame_index': config.frame_index,
-            'warmup_tokens': warmup_tokens,
-            'temporal_protocol': 'isolated_frame_clean_history',
-            'objective': 'weighted_final_decoder_sigmoid_focal' if config.attack.objective == 'classification' else config.attack.objective,
-            'attack': asdict(config.attack),
-            'selected_restart': result.restart,
-            'selected_iteration': result.iteration,
-            'clean_objective': result.clean_objective,
-            'best_objective': result.best_objective,
-            'linf': result.linf,
-            'trace': result.trace,
-            'arms': arms,
-            'source_images': source_images,
-            'preprocessing': asdict(inference.data_config),
-            'delta_path': str(delta_path),
-            'delta_camera_order': list(config.attack.cameras),
-            'serialization_verified': True,
-            'model_tensor_versions_unchanged': True,
-            'runtime_seconds': time.perf_counter() - started,
+            'scene_partition': partition,
+            'sample_tokens': tokens,
+            'temporal_protocol': 'chronological',
+            'warmup_frames': 0,
+            'precision': 'fp32',
+            'decoding': inference.metadata['model'],
+            'metrics': metrics,
+            'runtime_seconds': time.perf_counter() - start,
             'peak_allocated_mib': torch.cuda.max_memory_allocated(device) / 2**20 if device.type == 'cuda' else None,
-            'metric_scope': "One-frame prepared-box diagnostics; not the 81-frame smoke mAP or official nuScenes scoring."
+            'peak_reserved_mib': torch.cuda.max_memory_reserved(device) / 2**20 if device.type == 'cuda' else None,
+            'prediction_format': 'prepared_current_ego_boxes_v1',
+            'metric_scope': "Local prepared-box diagnostics; not full official nuScenes scoring. NDS, mAVE, and mAAE unavailable."
         }
-        _write_frozen_json(artifacts / 'manifest.json', record)
-        _write_frozen_json(output / 'metrics.json', record)
-        _write_frozen_json(output / 'predictions.json', {
-            'sample_token': sample['sample_token'],
-            'coordinate_frame': 'current_ego',
-            'predictions': predictions,
-            'targets': {key: batch['targets'][0][key].cpu().tolist() for key in ('boxes', 'labels')}
-        })
-        _write_frozen_json(logs / 'status.json', {'status': 'complete'})
+        with (output / 'per_class.csv').open('x', newline='', encoding='utf-8') as stream:
+            fields = ['class', 'AP', 'mATE', 'mASE', 'mAOE', 'mAVE', 'mAAE']
+            writer = csv.DictWriter(stream, fieldnames=fields)
+            writer.writeheader()
+            for name, values in metrics['per_class'].items():
+                writer.writerow({'class': name, **{key: values[key] for key in fields[1:]}})
+
+        temporary.rename(predictions_dir / 'clean.jsonl')
+        _write_json(output / 'metrics.json', report)
+        _write_json(logs / 'status.json', {'status': 'complete', 'completed_samples': completed})
     except BaseException as error:
-        _write_frozen_json(logs / 'status.json', {'status': 'failed', 'error': str(error)})
+        _write_json(logs / 'status.json', {'status': 'failed', 'completed_samples': completed, 'error': str(error)})
         raise
 
     return output / 'metrics.json'

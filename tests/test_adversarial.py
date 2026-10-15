@@ -376,8 +376,8 @@ def test_clean_reference_records_exact_subset_and_replayable_metrics(tmp_path: P
     )
     config = RobustnessEvaluationConfig(output_dir=str(tmp_path / 'outputs'), logging_dir=str(tmp_path / 'logs'))
     with (
-        patch('src.engine.robustness.load_adversarial_experiment', return_value=(source, partition)),
-        patch('src.engine.robustness.load_bevformer_inference', return_value=inference)
+        patch('src.engine.adversarial.load_adversarial_experiment', return_value=(source, partition)),
+        patch('src.engine.adversarial.load_bevformer_inference', return_value=inference)
     ):
         result = evaluate_clean_reference(config, 'test')
         with pytest.raises(FileExistsError):
@@ -609,7 +609,9 @@ def corpus_setup(tmp_path: Path, sample_factory: Callable, monkeypatch: pytest.M
     partition['evaluation_scenes'] = partition['smoke_scenes']
     setup = (source, partition, inference, ImagePreprocessor((2, 3), mean=(0, 0, 0), std=(1, 1, 1)))
     monkeypatch.setattr('src.engine.adversarial_corpus._setup', lambda config: setup)
+    monkeypatch.setattr('src.engine.adversarial_workflow._setup', lambda config: setup)
     monkeypatch.setattr('src.engine.adversarial_corpus.FinalClassificationObjective', lambda *args: _CorpusObjective())
+    monkeypatch.setattr('src.engine.adversarial_workflow.FinalClassificationObjective', lambda *args: _CorpusObjective())
     config = PGDCorpusConfig(
         RobustnessEvaluationConfig(output_dir=str(tmp_path / 'outputs'), logging_dir=str(tmp_path / 'logs')),
         PGDConfig(epsilon=0.1, step_size=0.1, iterations=2, random_start=False),
@@ -1055,13 +1057,13 @@ def test_sweep_resume_verifies_saved_trials_and_only_generates_missing(corpus_se
 
         return projected_gradient_ascent(*args, **kwargs)
 
-    with patch('src.engine.adversarial_corpus.projected_gradient_ascent', side_effect=interrupt):
+    with patch('src.engine.adversarial_workflow.projected_gradient_ascent', side_effect=interrupt):
         with pytest.raises(RuntimeError, match='Interrupted'):
             run_pgd_sweep(config, 'resume-sweep')
 
     root = Path(corpus.artifact_dir) / 'resume-sweep'
     saved = json.loads((root / 'candidate/records.json').read_text())
-    with patch('src.engine.adversarial_corpus.projected_gradient_ascent', wraps=projected_gradient_ascent) as attack:
+    with patch('src.engine.adversarial_workflow.projected_gradient_ascent', wraps=projected_gradient_ascent) as attack:
         run_pgd_sweep(config, 'resume-sweep', resume=True)
         assert attack.call_count == 2
 
@@ -1227,7 +1229,12 @@ def test_patch_optimizer_support_full_range_and_empty_mask() -> None:
 
 @pytest.mark.parametrize('objective_name', ['classification', 'planar_center', 'orientation'])
 def test_patch_objectives_reuse_loss_and_bind_selected_query(objective_name: str) -> None:
-    from src.attacks import build_patch_masks, build_patch_objective, FinalClassificationObjective, optimize_patch
+    from src.attacks import (
+        FinalClassificationObjective,
+        build_patch_masks,
+        build_patch_objective,
+        optimize_patch
+    )
     from src.configs import LossConfig, PatchPlacementConfig
 
     targets, decoded, cameras, intrinsic = _patch_inputs()
@@ -1323,7 +1330,7 @@ def test_patch_full_rotation_and_mask_snapshot_during_optimization() -> None:
         assert torch.equal(value[~support], rgb[~support])
         return value.sum()
 
-    optimized = optimize_patch(rgb, result['mask'], objective, iterations=2)
+    optimized = optimize_patch(rgb, result['mask'], objective, iterations=2, random_start=False)
     assert optimized.status == 'improved'
     assert torch.equal(optimized.rgb[~support], rgb[~support])
 
@@ -1466,11 +1473,11 @@ def test_patch_diagnostic_compares_and_replays_equal_mask_controls(
         'contract': {'loss': asdict(LossConfig()), 'val_dataset': {'sample_tokens': dataset.sample_tokens}}
     }
     partition = {'development_scenes': [{'name': 'a', 'token': 'a'}]}
-    monkeypatch.setattr('src.engine.patch_diagnostic.load_adversarial_experiment', lambda *args: (source, partition))
-    monkeypatch.setattr('src.engine.patch_diagnostic.load_bevformer_inference', lambda *args, **kwargs: inference)
-    monkeypatch.setattr('src.engine.patch_diagnostic.build_patch_objective', lambda **kwargs: _CorpusObjective())
+    monkeypatch.setattr('src.engine.patch_evaluation.load_adversarial_experiment', lambda *args: (source, partition))
+    monkeypatch.setattr('src.engine.adversarial.load_bevformer_inference', lambda *args, **kwargs: inference)
+    monkeypatch.setattr('src.engine.patch_evaluation.build_patch_objective', lambda **kwargs: _CorpusObjective())
     monkeypatch.setattr(
-        'src.engine.patch_diagnostic.iter_metadata_records',
+        'src.engine.patch_evaluation.iter_metadata_records',
         lambda path: iter([{'token': '0', 'instance_token': 'instance'}])
     )
     config = PatchDiagnosticConfig(
@@ -1521,7 +1528,7 @@ def test_patch_diagnostic_compares_and_replays_equal_mask_controls(
     frozen = tmp_path / 'source.json'
     frozen.write_text(json.dumps(source))
     monkeypatch.setattr('src.engine.patch_evaluation.load_adversarial_experiment', lambda *args: (source, partition))
-    monkeypatch.setattr('src.engine.patch_evaluation.load_bevformer_inference', lambda *args, **kwargs: inference)
+    monkeypatch.setattr('src.engine.adversarial.load_bevformer_inference', lambda *args, **kwargs: inference)
     get_sample = _CorpusDataset.__getitem__
 
     def get_with_empty_target(self: _CorpusDataset, index: int) -> Dict:

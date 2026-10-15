@@ -1303,18 +1303,23 @@ New implementation files:
 - `src/attacks/objectives.py`: classification and localization objectives
 - `src/attacks/patch.py`: masked optimization and texture constraints
 - `src/attacks/patch_geometry.py`: projection-based placement and area accounting
-- `src/engine/adversarial.py`: chronological generation and scene-level resume
-- `src/engine/robustness.py`: paired evaluation with independent state per arm
+- `src/engine/adversarial.py`: frozen experiment identity and clean reference evaluation
+- `src/engine/adversarial_corpus.py`: PGD diagnostics, generation, and replay
+- `src/engine/adversarial_workflow.py`: development sweeps, selection, and reporting
+- `src/engine/patch_evaluation.py`: shared single-frame and multi-scene patch evaluation
 - `src/engine/observation_processing.py`: sanitizer interface and identity adapter
 - `src/utils/data/adversarial_dataset.py`: artifact validation, storage, and replay
-- `scripts/generate_adversarial.py`: YAML-driven generation entry point
+- `scripts/generate_adversarial.py`: diagnostic, corpus, replay, report-phases,
+  sweep, workflow, and report-repeats subcommands
 - `scripts/evaluate_robustness.py`: paired-evaluation entry point
 - `tests/test_adversarial.py`: attack and replay correctness tests
 
 Extend these existing files:
 
 - `src/engine/temporal.py`: candidate evaluation and explicit state commitment
-- `src/engine/evaluator.py`: reusable checkpoint/data setup from video export
+- `src/engine/evaluator.py`: reusable checkpoint/data setup and video exports
+- `src/utils/viz/video.py`: standard and adversarial video-frame renderers
+- `scripts/evaluate.py`: detection and adversarial video modes
 - `src/utils/data/transforms.py`: reusable resize/normalization operations while
   preserving existing preprocessing numerics
 - `src/utils/metrics.py`: reuse detection metrics and add paired-summary helpers
@@ -1540,6 +1545,16 @@ selection.
 Do not generate the full corpus before attack strength and replay equivalence
 are established. Retain failed/ineffective attacks in reported coverage.
 
+The full primary PGD evaluation completed generation and replay verification on
+4,814 keyframes from 120 evaluation scenes. Frozen development-selected settings
+use front-camera classification PGD, an RGB Linf budget of 5/255, step size
+0.5/255, 80 iterations, one random start, and isolated clean temporal history.
+Prepared-ego-box mAP is 0.283382 clean, 0.281008 with bounded random noise, and
+0.080531 with PGD; these are not official full-validation NDS results. Replay
+verified all saved predictions and exact aggregate metric agreement. Authoritative
+reports are `metrics.json` and `replay_verification.json` under
+`outputs/adversarial/bevformer_r50_epoch16/pgd-primary-phase10-20261011-evaluation/`.
+
 ### Phase 11: Single-frame patch attacks
 
 1. Implement deterministic target selection and fixed projection-based masks.
@@ -1559,16 +1574,8 @@ Optimization defaults remain provisional until development-data calibration.
 
 Step 3 verification covers all four planned scales, viewport edges, subpixel
 rounding, full box rotations, and fixed-mask ownership during optimization.
-The 54-test adversarial suite passes. A CPU check using saved clean predictions
-and actual RGB/calibration/labels from eight development frames in eight scenes
-passed 64 scale/camera-support cases: 60 placed masks, four explicitly ineligible
-cases, and 17 clipped view placements. All candidate and selected observations
-preserved outside-mask pixels exactly. The report is at
-`outputs/adversarial/bevformer_r50_epoch16/patch-verification-phase11/report.json`.
-This check used a synthetic RGB objective; detector attack effectiveness still
-requires the Step 4 model-based single-camera/multi-camera experiments.
 
-Step 4 is implemented in `src/engine/patch_diagnostic.py`, with CLI
+Step 4 is implemented in `src/engine/patch_evaluation.py`, with CLI
 `scripts/diagnose_patch.py` and default `configs/adversarial/patch.yaml`.
 The paired diagnostic pins one front-eligible non-cone clean target across all
 three objectives and both camera arms, rebuilding clean chronological history.
@@ -1576,18 +1583,6 @@ It requires at least two eligible joint views and reports ineligibility rather
 than substituting a different object. Independent textures are saved with masks;
 RGB replay is exact and replayed detector outputs are checked. Every trial keeps
 outside-mask pixels, model state, and committed temporal history unchanged.
-
-The first real-model diagnostic, `patch-multiview-phase11`, completed on GPU 2
-using scene-0913/frame 30, 30 clean history frames, scale 0.2, 20 updates,
-step size 1/255, one random restart, and seed 42. The same car received a
-496-pixel front patch or 916 pixels across front/front-left. Five of six arms
-increased their objective; front-only planar-center retained the clean input.
-Joint planar error increased from 1.411 m to 1.592 m. Orientation error increased
-from 1.589 rad to 2.883 rad (front) and 3.112 rad (joint). The target survived in
-all six arms. These are one-frame diagnostics with unequal total support area,
-not global mAP or calibrated attack-strength conclusions. The report is at
-`outputs/adversarial/bevformer_r50_epoch16/patch-multiview-phase11/report.json`.
-The adversarial test suite passes 56 tests at this milestone.
 
 Step 5 extends the same diagnostic with equal-mask random-texture and
 constant-color controls through `build_patch_controls` in `src/attacks/patch.py`.
@@ -1598,13 +1593,7 @@ first optimizer initialization. No control is selected by its objective.
 `[0.5, 0.5, 0.5]`. Equal-mask comparisons apply within each camera arm, not
 between front and joint arms with different total areas. The report retains
 the optimized-arm keys and adds control artifacts, replay checks, and paired
-objective differences. The `patch-controls-phase11` real-model diagnostic
-completed all 18 variants on the same development frame, with target survival
-in every variant and exact RGB replay. Front-only planar-center optimization
-remained ineffective. The report is at
-`outputs/adversarial/bevformer_r50_epoch16/patch-controls-phase11/report.json`.
-The adversarial suite passes 58 tests at this milestone; this single-frame
-comparison does not establish dataset-level robustness.
+objective differences.
 
 Step 6 adds `evaluate_patch_scenes` and `summarize_patch_records` in
 `src/engine/patch_evaluation.py`, reusing the diagnostic's frame execution.
@@ -1621,12 +1610,6 @@ per-frame predictions, hashed report references, replayable eligible patches,
 `metrics.json`, and `summary.csv`. Existing run directories are rejected;
 resume is not yet supported. Keep full-scene coverage distinct from the small
 explicit-frame checks, and do not interpret low attack eligibility as robustness.
-The first complete-scene check covers all 81 keyframes in frozen development
-smoke scenes `scene-0559` and `scene-0971`, with 18 paired-eligible frames.
-Its pooled results and coverage are in
-`outputs/adversarial/bevformer_r50_epoch16/patch-scenes-phase11/metrics.json`
-and `summary.csv`. All 324 saved patch artifacts passed replay checks, and
-the aggregate metrics were reproduced from the saved frame predictions.
 
 ### Phase 12: Temporal patches and the frozen evaluation corpus
 
@@ -1934,8 +1917,10 @@ ReturnType
   the imported symbol alone does not make its source module private.
 - Define package exports in `__init__.py`; implementation-module imports there
   establish the package API for cross-folder consumers. Within the import groups
-  below, sort imports alphabetically by module and imported names alphabetically
-  within each statement, ignoring case. Depart from alphabetical order only when
+  below, sort imports alphabetically by module. Within each statement, list
+  constants first, then classes, then functions, sorting alphabetically within
+  each category, ignoring case. Apply this symbol order to new and edited import
+  statements, including package exports. Depart from this order only when
   required by a concrete dependency or initialization constraint, such as a
   circular import; document the reason beside the affected imports.
   Same-folder consumers import directly from the defining
@@ -1974,6 +1959,10 @@ ReturnType
   `README.md` for repository-wide setup, interfaces, and workflows, not after
   every run. Keep detailed run results in their report artifacts; README is
   an onboarding guide, not an experiment log.
+- Do not add incremental smoke-test, diagnostic, or development-run results
+  or test-count snapshots to `AGENTS.md`. Keep those in run artifacts. Add a
+  concise evaluation milestone only after the full evaluation, including replay
+  verification, is complete.
 
 - CLI entry points belong in `scripts/`.
 - `scripts/` files are execution-only and must not be imported elsewhere.
@@ -2024,8 +2013,12 @@ ReturnType
   so readers can see the setup. Do not load experiment parameters from YAML;
   reserve YAML inputs for scripts and jobs. Persist resolved run snapshots
   through the trainer for reproducibility.
-- Use the configured project training dimensions and the 180-training-scene /
-  20-model-validation-scene split by default. Do not silently reduce these for
+- Use the completed full run's model and data settings, including all 700
+  official training scenes and 150 official validation scenes, by default.
+  Notebooks retain single-process execution, an enabled progress bar, and
+  disabled automatic trainer figure saving. Document the resulting
+  effective-batch and scheduler-horizon differences from the two-GPU run.
+  Do not silently reduce training dimensions or scene counts for
   demonstration convenience; synchronize Markdown and code configuration.
 - Display results using a named variable as the final cell expression when
   practical, including named DataFrames or Series. Put independently useful

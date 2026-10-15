@@ -1,2 +1,1 @@
-from .optim_registry import OPTIM_REGISTRY
-from .scheduler_registry import SCHEDULER_REGISTRY
+from .registries import OPTIM_REGISTRY, SCHEDULER_REGISTRY

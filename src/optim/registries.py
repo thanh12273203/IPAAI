@@ -1,6 +1,16 @@
+from torch import optim
 from torch.optim import lr_scheduler
 
 from .schedulers import WarmupCosineLR
+
+
+OPTIM_REGISTRY = {
+    'adam': optim.Adam,
+    'adamw': optim.AdamW,
+    'radam': optim.RAdam,
+    'sgd': optim.SGD
+    # Add more optimizers here as needed
+}
 
 
 SCHEDULER_REGISTRY = {

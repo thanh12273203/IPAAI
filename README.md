@@ -264,10 +264,10 @@ before the example adversarial configs can run on a fresh checkout.
 python -m scripts.evaluate_robustness \
   --config-path configs/adversarial/clean.yaml --subset smoke --device cuda:0
 
-python -m scripts.generate_adversarial \
+python -m scripts.generate_adversarial diagnostic \
   --config-path configs/adversarial/pgd.yaml --device cuda:0
 
-python -m scripts.sweep_adversarial \
+python -m scripts.generate_adversarial sweep \
   --config-path configs/adversarial/pgd_sweep.yaml --device cuda:0
 ```
 
@@ -276,13 +276,16 @@ Classification maximizes the final decoder classification loss. Localization use
 fixed clean query/target associations with separate planar-center and wrap-safe
 orientation objectives. Full-scene generation supports isolated, continuous, and
 burst protocols through `PGDCorpusConfig`; generation/replay uses
-`scripts.generate_adversarial --corpus` with a corpus YAML.
+`scripts.generate_adversarial corpus` with a corpus YAML. Use the `replay`
+subcommand to verify an existing corpus, `report-phases` for attack/recovery
+metrics, and `report-repeats` for paired sweep variability. Each subcommand has
+its own `--help`; corpus/replay/phase commands require `--config-path`.
 
 For development confirmation, frozen setting selection, evaluation generation,
 and independent replay verification:
 
 ```bash
-python -m scripts.run_pgd_evaluation \
+python -m scripts.generate_adversarial workflow \
   --config-path configs/adversarial/pgd_sweep_development.yaml \
   --device cuda:0 --run-name pgd-evaluation
 ```
@@ -310,9 +313,35 @@ Trials retain clean preceding temporal state and save masks/textures for replay.
 The default example tests classification, planar-center, and orientation objectives.
 It reports an ineligible frame if the object lacks multi-view support. These
 single-frame results are not global robustness metrics. Equal-mask random/color
-controls, broader patch evaluation, temporal patches, and sanitizer comparisons
-remain subsequent work. Joint-view patches can cover more total pixels than
+controls and multi-scene evaluation are implemented. Use `--scenes` to evaluate
+complete development scenes, optionally with `--frame-indices` for a fixed
+schedule. Ineligible frames remain clean in pooled metrics; target-survival
+metrics use the shared eligible population. Temporal patches and sanitizer
+comparisons remain subsequent work. Joint-view patches can cover more total pixels than
 single-view patches, so camera-count comparisons also change spatial support.
+
+### Clean-versus-attacked prediction videos
+
+Run the selected detector on original and saved attacked observations with:
+
+```bash
+python -m scripts.evaluate --mode adversarial \
+  --corpus data/adversarial/bevformer_r50_epoch16/pgd-primary-phase10-20261011-evaluation \
+  --scenes scene-0012 scene-0013 \
+  --output-dir outputs/adversarial/bevformer_r50_epoch16/pgd-primary-phase10-20261011-evaluation/videos-new \
+  --device cuda:0 --score-threshold 0.3
+```
+
+The default weights come from the frozen training run's `best/` save. Supply
+`--weights-path` to choose another compatible bare state dictionary. The exporter
+records the weight hash and whether its tensors match the attack-generation
+checkpoint: different weights make this an attack-transfer comparison. Both
+panels use all six cameras for inference and display CAM_FRONT detections, with
+identical confidence filtering and isolated clean temporal history. Only MP4s
+and JSON provenance/predictions are saved. `--max-frames` limits a chronological
+prefix; `--fps` changes playback speed. Existing outputs are never overwritten.
+The default `--mode detection` preserves the original ground-truth/prediction
+and BEV-camera video layouts.
 
 ## Metrics and limitations
 
@@ -362,6 +391,14 @@ not attack effectiveness or model accuracy.
 | `logs/` | Checkpoints, run metadata, source provenance; pretrained cache in `logs/pretrained/` |
 | `outputs/` | Reports, plots, videos, decoded predictions |
 | `data/adversarial/` | Saved adversarial observations and replay records |
+
+Within `src/engine/`, `adversarial.py` owns frozen experiment identity and clean
+reference evaluation; `adversarial_corpus.py` owns PGD execution and replay;
+`adversarial_workflow.py` owns sweeps, settings selection, and workflow reporting;
+`patch_evaluation.py` owns both single-frame and multi-scene patch comparisons.
+`evaluator.py` owns checkpoint loading and video export; camera renderers live in
+`src/utils/viz/video.py`. `overfit.py` remains the training correctness diagnostic.
+Optimizer and scheduler registries share `src/optim/registries.py`.
 
 Generated artifacts and private dataset files are local, not prerequisites bundled
 with the source. Reusable inputs belong under `configs/`; avoid moving or deleting
