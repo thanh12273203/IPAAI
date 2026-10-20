@@ -1,0 +1,20 @@
+classification_front: objective 0.757885 -> 0.828043
+classification_front_random_texture: objective 0.757885 -> 0.758140
+classification_front_constant_color: objective 0.757885 -> 0.757896
+classification_joint: objective 0.757885 -> 1.033090
+classification_joint_random_texture: objective 0.757885 -> 0.749138
+classification_joint_constant_color: objective 0.757885 -> 0.756194
+planar_center_front: objective 0.791820 -> 1.435557
+planar_center_front_random_texture: objective 0.791820 -> 0.799282
+planar_center_front_constant_color: objective 0.791820 -> 0.738033
+planar_center_joint: objective 0.791820 -> 2.601435
+planar_center_joint_random_texture: objective 0.791820 -> 0.525841
+planar_center_joint_constant_color: objective 0.791820 -> 0.765116
+orientation_front: objective 0.001242 -> 0.019132
+orientation_front_random_texture: objective 0.001242 -> 0.000706
+orientation_front_constant_color: objective 0.001242 -> 0.000573
+orientation_joint: objective 0.001242 -> 0.091565
+orientation_joint_random_texture: objective 0.001242 -> 0.001207
+orientation_joint_constant_color: objective 0.001242 -> 0.000430
+Patch evaluation 1/1: scene-0561 frame 10, complete
+Patch results saved to outputs/adversarial/bevformer_r50_epoch16/patch-calibration-development-20261014-step4-40-recovery/metrics.json

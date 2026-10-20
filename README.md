@@ -25,9 +25,9 @@ nuScenes devkit rather than wrapping an OpenMMLab detector.
   replay, development sweeps, and a frozen evaluation workflow.
 - Object-centered digital patch geometry and paired single-view/multi-view diagnostics.
 
-The sanitizer, persistent temporal patches, and full patch-control comparison
-pipeline are planned work. The existing patch diagnostic is a development test,
-not a complete patch evaluation corpus.
+The sanitizer, persistent temporal patches, and full patch evaluation corpus
+remain planned work. Single-frame patches already include equal-mask controls,
+development eligibility surveys, and paired strength comparisons.
 
 ## Model and configuration
 
@@ -89,6 +89,9 @@ For an interactive walkthrough:
    calibration, temporal batches, and geometry previews.
 2. [02_demo_bevformer.ipynb](notebooks/02_demo_bevformer.ipynb): model components,
    training, checkpoint loading, and validation.
+3. [03_adversarial_attacks.ipynb](notebooks/03_adversarial_attacks.ipynb): frozen
+   inference, RGB PGD and replay, then single-frame localization patches with
+   paired camera support, equal-mask controls, and target-survival diagnostics.
 
 Select the project environment as the notebook kernel.
 
@@ -304,21 +307,61 @@ python -m scripts.diagnose_patch \
   --config-path configs/adversarial/patch.yaml --device cuda:0
 ```
 
-The diagnostic selects one front-eligible clean-detected object and compares
-front-only versus jointly optimized eligible camera views of that same object.
+The diagnostic enumerates clean-matched non-cone objects and their six-camera
+placements before selecting one target. Choose `patch.selection_policy` in YAML
+or override it with `--selection-policy`:
+
+| Policy | Eligibility and camera arms |
+| --- | --- |
+| `front` (YAML default) | First front-supported target; front-only patches without a second-camera requirement |
+| `all_cameras` | First target supported by any camera; patch all its eligible views |
+| `paired` | First target supporting front plus another view; compare front and joint patches on that same target |
+| `legacy_paired` | Historical behavior: pick the first front-supported target, then reject it if no second view supports it |
+
+Selection uses annotation-token order and clean geometry, never attack outcomes.
+Different policies can select different targets; do not compare their aggregates
+as if they were matched camera arms. Configurations without an explicit policy
+and historical reports retain the `legacy_paired` meaning. The new default uses
+the previous optimization preset as a starting point; broader strength confirmation
+under the revised policies is tracked in [TASKS.md](TASKS.md).
+
 Patch width and height each use the configured fraction of the projected box.
 Textures can span the full RGB range; outside-mask pixels remain unchanged.
 Trials retain clean preceding temporal state and save masks/textures for replay.
 
 The default example tests classification, planar-center, and orientation objectives.
-It reports an ineligible frame if the object lacks multi-view support. These
-single-frame results are not global robustness metrics. Equal-mask random/color
+Frame reports retain all candidate placements and distinguish missing clean
+matches, unavailable camera support, empty patches, and missing paired support.
+These single-frame results are not global robustness metrics. Equal-mask random/color
 controls and multi-scene evaluation are implemented. Use `--scenes` to evaluate
 complete development scenes, optionally with `--frame-indices` for a fixed
 schedule. Ineligible frames remain clean in pooled metrics; target-survival
-metrics use the shared eligible population. Temporal patches and sanitizer
+metrics use the declared policy's eligible population. Temporal patches and sanitizer
 comparisons remain subsequent work. Joint-view patches can cover more total pixels than
 single-view patches, so camera-count comparisons also change spatial support.
+
+Before calibrating strength, measure clean eligibility with `--eligibility-only`
+and an explicit `--scenes` schedule. This runs the same target-selection policy
+without optimizing patches. Front and joint placement keep the association from
+the complete clean detection set, even when nearby objects compete for queries.
+The survey reports coverage separately from attack-effectiveness metrics.
+
+Use `--iterations`, `--step-size`, and `--restarts` to compare optimization
+settings on the same development scenes and frame indices. Keep scale, seed,
+controls, and camera policy fixed. Compare saved runs with:
+
+```bash
+python -m scripts.diagnose_patch \
+  --compare-reports outputs/adversarial/bevformer_r50_epoch16/patch-baseline/metrics.json \
+                    outputs/adversarial/bevformer_r50_epoch16/patch-longer/metrics.json \
+  --comparison-output outputs/adversarial/bevformer_r50_epoch16/patch-comparison.json
+```
+
+Replace the example report paths with completed runs. The comparison verifies
+paired sample identities, clean histories, target associations, masks, control
+textures, artifact hashes, and aggregate metrics. It reports objective gains
+against both controls alongside detection survival and survivor-only localization
+errors. A small eligible-frame calibration is not full-corpus robustness evidence.
 
 ### Clean-versus-attacked prediction videos
 

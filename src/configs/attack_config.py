@@ -358,17 +358,22 @@ class PatchPlacementConfig:
 @dataclass(frozen=True)
 class PatchDiagnosticConfig:
     """
-    Paired single-view and multi-view patch diagnostic on a development frame.
+    Single-frame patch experiments with an explicit clean target-selection policy.
 
     Notes
     -----
-    The selected target must be front-camera eligible and support orientation.
-    All objectives and camera arms reuse that identity and clean history.
+    All objectives reuse a non-cone clean target and clean history within each
+    experiment. `front` needs front support only; `all_cameras` needs any view;
+    `paired` searches all candidates for front plus another view. Omitted policy
+    settings retain `legacy_paired` for old configurations, checking only the
+    first front-eligible target for another view. Different policies can select
+    different objects and must not be pooled as one paired comparison.
     Optimization uses full RGB bounds; spatial scale is the patch budget.
     These defaults are provisional diagnostics, not calibrated attack settings.
     A nonempty `scenes` schedule selects multi-scene evaluation instead of the
     single `scene`/`frame_index` diagnostic. `frame_indices=None` scores complete
     scenes; explicit indices score that subset with all preceding clean history.
+    `scene_frame_indices` can instead specify different indices for each scene.
     """
 
     evaluation: RobustnessEvaluationConfig
@@ -386,10 +391,14 @@ class PatchDiagnosticConfig:
     scenes: Tuple[str, ...] = ()
     frame_indices: Optional[Tuple[int, ...]] = None
     artifact_dir: str = 'data/adversarial/bevformer_r50_epoch16'
+    selection_policy: str = 'legacy_paired'
+    scene_frame_indices: Optional[Dict[str, Tuple[int, ...]]] = None
 
     def __post_init__(self) -> None:
         if self.evaluation.subset != 'development':
             raise ValueError("Patch diagnostics require the development subset.")
+        if self.selection_policy not in ('front', 'all_cameras', 'paired', 'legacy_paired'):
+            raise ValueError("Unknown patch selection policy.")
         if not isinstance(self.scene, str) or not self.scene or type(self.frame_index) is not int or self.frame_index < 0:
             raise ValueError("Specify a development scene and nonnegative frame index.")
         if not isinstance(self.artifact_dir, str) or not self.artifact_dir.strip():
@@ -420,6 +429,25 @@ class PatchDiagnosticConfig:
         object.__setattr__(self, 'scenes', tuple(self.scenes))
         if self.frame_indices is not None:
             object.__setattr__(self, 'frame_indices', tuple(self.frame_indices))
+
+        if self.scene_frame_indices is not None:
+            if (
+                self.frame_indices is not None
+                or not self.scenes
+                or set(self.scene_frame_indices) != set(self.scenes)
+                or any(
+                    not isinstance(indices, (list, tuple))
+                    or not indices
+                    or any(type(index) is not int or index < 0 for index in indices)
+                    or list(indices) != sorted(set(indices))
+                    for indices in self.scene_frame_indices.values()
+                )
+            ):
+                raise ValueError("Per-scene frame indices require every scheduled scene and increasing nonnegative indices.")
+
+            object.__setattr__(self, 'scene_frame_indices', {
+                scene: tuple(indices) for scene, indices in self.scene_frame_indices.items()
+            })
 
         PatchPlacementConfig(
             scale=self.scale,
@@ -460,10 +488,10 @@ class PatchDiagnosticConfig:
             raise ValueError("Patch YAML requires evaluation, patch, optimization, and sample mappings.")
 
         allowed = {
-            'patch': {'scale', 'match_distance', 'near_depth', 'artifact_dir', 'constant_color'},
+            'patch': {'scale', 'match_distance', 'near_depth', 'artifact_dir', 'constant_color', 'selection_policy'},
             'optimization': {'step_size', 'iterations', 'restarts', 'random_start', 'seed'},
             'sample': {'scene', 'frame_index'},
-            'schedule': {'scenes', 'frame_indices'}
+            'schedule': {'scenes', 'frame_indices', 'scene_frame_indices'}
         }
         for name, keys in allowed.items():
             if set(payload.get(name, {})) - keys:

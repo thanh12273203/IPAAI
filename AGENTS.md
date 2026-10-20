@@ -1577,11 +1577,14 @@ rounding, full box rotations, and fixed-mask ownership during optimization.
 
 Step 4 is implemented in `src/engine/patch_evaluation.py`, with CLI
 `scripts/diagnose_patch.py` and default `configs/adversarial/patch.yaml`.
-The paired diagnostic pins one front-eligible non-cone clean target across all
-three objectives and both camera arms, rebuilding clean chronological history.
-It requires at least two eligible joint views and reports ineligibility rather
-than substituting a different object. Independent textures are saved with masks;
-RGB replay is exact and replayed detector outputs are checked. Every trial keeps
+Enumerate non-cone clean-matched candidates before deterministic target selection.
+The `front` policy requires front support only; `all_cameras` requires any view;
+`paired` searches all candidates for front plus another view and pins that target
+across both arms. Selection never uses attack outcomes. The explicit
+`legacy_paired` policy preserves the historical first-front-target gate for old
+configurations and reports. Every experiment rebuilds clean chronological history.
+Independent textures are saved with masks; RGB replay is exact and replayed
+detector outputs are checked. Every trial keeps
 outside-mask pixels, model state, and committed temporal history unchanged.
 
 Step 5 extends the same diagnostic with equal-mask random-texture and
@@ -1602,7 +1605,7 @@ optional `schedule.scenes` list. Omit `frame_indices` (or set it to null) for
 complete scenes; explicit indices score only those frames while retaining all
 preceding clean history. Trials never commit attacked memory. Frame seeds are
 sample-token-derived and independent of execution order. Ineligible frames
-remain clean in all arms; conditional target metrics use the common paired
+remain clean in all arms; conditional target metrics use the declared policy's
 eligible population and count disappearances explicitly. Pooled mAP uses all
 scheduled predictions, not an average of frame/scene mAP. This is the existing
 prepared-ego-box protocol, not official full-validation NDS. Each run writes
@@ -1953,6 +1956,9 @@ ReturnType
 
 ### File organization
 
+- Read `TASKS.md` at the start of every work session alongside this file. Maintain
+  phase sub-plans, current status, and next actions there as work progresses;
+  keep detailed measurements in experiment artifacts.
 - After every work session, include a list of all files edited or added in the
   final response, alongside the usual summary and verification results.
 - Update `AGENTS.md` for durable conventions, contracts, or plan changes, and

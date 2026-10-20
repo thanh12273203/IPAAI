@@ -1346,6 +1346,10 @@ def test_patch_diagnostic_config_is_development_only_and_strict(tmp_path: Path) 
     config = PatchDiagnosticConfig.load(path)
     assert config.evaluation.subset == 'development'
     assert config.constant_color == (0.5, 0.5, 0.5)
+    assert config.selection_policy == 'front'
+    with pytest.raises(ValueError, match='selection policy'):
+        replace(config, selection_policy='strongest_target')
+
     with pytest.raises(ValueError, match='development subset'):
         replace(config, evaluation=replace(config.evaluation, subset='evaluation'))
     with pytest.raises(ValueError, match='frame index'):
@@ -1371,6 +1375,59 @@ def test_patch_diagnostic_config_is_development_only_and_strict(tmp_path: Path) 
     with pytest.raises(ValueError, match='increasing'):
         replace(scheduled, frame_indices=(30, 0))
 
+    per_scene = replace(config, scenes=('a', 'b'), scene_frame_indices={'a': [1], 'b': [2]})
+    assert per_scene.scene_frame_indices == {'a': (1,), 'b': (2,)}
+    with pytest.raises(ValueError, match='Per-scene'):
+        replace(per_scene, frame_indices=(1,))
+    with pytest.raises(ValueError, match='Per-scene'):
+        replace(per_scene, scene_frame_indices={'a': (1,)})
+
+
+def test_patch_policies_search_candidates_without_a_shared_camera_gate() -> None:
+    from src.attacks import enumerate_patch_candidates, select_patch_masks
+    from src.configs import PatchPlacementConfig
+    from src.utils.data import CAMERA_CHANNELS
+
+    targets, decoded, cameras, intrinsic = _patch_inputs()
+    mapping = {'a': 'instance-a', 'b': 'instance-b'}
+    config = PatchPlacementConfig(objective='orientation')
+    # First token a supports front only; later token b also supports other views.
+    cameras[1:, 0, 3] = 4.
+    candidates = enumerate_patch_candidates(targets, decoded, cameras, intrinsic, (80, 100), mapping, config)
+    assert [item['target']['annotation_token'] for item in candidates] == ['a', 'b']
+    assert all(set(item['placements']) == set(CAMERA_CHANNELS) and 'mask' not in item for item in candidates)
+    front = select_patch_masks(candidates, config, (80, 100), cameras.device, 'front')
+    paired = select_patch_masks(candidates, config, (80, 100), cameras.device, 'paired')
+    legacy = select_patch_masks(candidates, config, (80, 100), cameras.device, 'legacy_paired')
+    assert front['status'] == paired['status'] == 'eligible'
+    assert front['target']['annotation_token'] == 'a'
+    assert paired['target']['annotation_token'] == 'b'
+    assert legacy['status'] == 'no_multiview_support' and not legacy['arms']
+    assert not front['arms']['front']['mask'][:, 1:].any()
+    assert paired['arms']['front']['target'] == paired['arms']['joint']['target'] == paired['target']
+    assert torch.equal(paired['arms']['front']['mask'][:, 0], paired['arms']['joint']['mask'][:, 0])
+    assert paired['arms']['joint']['mask'][:, 1:].any()
+    reordered = select_patch_masks(list(reversed(candidates)), config, (80, 100), cameras.device, 'paired')
+    assert reordered['target'] == paired['target']
+    assert torch.equal(reordered['arms']['joint']['mask'], paired['arms']['joint']['mask'])
+
+    # Valid support outside CAM_FRONT still permits the all-camera experiment.
+    cameras[0, 0, 3] = 20.
+    candidates = enumerate_patch_candidates(targets, decoded, cameras, intrinsic, (80, 100), mapping, config)
+    all_views = select_patch_masks(candidates, config, (80, 100), cameras.device, 'all_cameras')
+    assert all_views['status'] == 'eligible'
+    assert all_views['target']['annotation_token'] == 'b'
+    assert not all_views['arms']['all_cameras']['mask'][:, 0].any()
+    assert all_views['arms']['all_cameras']['mask'][:, 1:].any()
+    assert select_patch_masks(candidates, config, (80, 100), cameras.device, 'front')['status'] == 'no_camera_support'
+    assert select_patch_masks([], config, (80, 100), cameras.device, 'front')['status'] == 'no_clean_match'
+
+    # An intersecting projected box can still have an empty centered patch.
+    cameras[:, 0, 3] = 4.
+    candidates = enumerate_patch_candidates(targets, decoded, cameras, intrinsic, (80, 100), mapping, config)
+    empty = select_patch_masks(candidates[:1], config, (80, 100), cameras.device, 'all_cameras')
+    assert empty['status'] == 'empty_patch_support' and not empty['arms']
+
 
 def test_paired_patch_geometry_keeps_front_target_in_joint_views() -> None:
     from src.attacks import build_patch_masks
@@ -1387,11 +1444,40 @@ def test_paired_patch_geometry_keeps_front_target_in_joint_views() -> None:
     unrestricted = build_patch_masks(targets, decoded, cameras, intrinsic, (80, 100), mapping, PatchPlacementConfig(cameras=CAMERA_CHANNELS))
     assert front['target']['annotation_token'] == 'b'
     assert unrestricted['target']['annotation_token'] == 'a'
-    chosen = decoded['query_indices'] == front['target']['query_index']
-    selected = {key: value[chosen] for key, value in decoded.items()}
-    joint = build_patch_masks(targets, selected, cameras, intrinsic, (80, 100), mapping, PatchPlacementConfig(cameras=CAMERA_CHANNELS))
+    joint = build_patch_masks(
+        targets,
+        decoded,
+        cameras,
+        intrinsic,
+        (80, 100),
+        mapping,
+        PatchPlacementConfig(cameras=CAMERA_CHANNELS),
+        target_index=front['target']['target_index']
+    )
     assert joint['target'] == front['target']
     assert torch.equal(joint['mask'][:, 0], front['mask'][:, 0])
+
+    # Removing the higher-scored query changes greedy matching for its neighbor.
+    targets, decoded, cameras, intrinsic = _patch_inputs()
+    targets['boxes'][1, 0] = 1.5
+    decoded['boxes'][1, 0] = 0.5
+    front = build_patch_masks(targets, decoded, cameras, intrinsic, (80, 100), mapping, PatchPlacementConfig())
+    assert front['target']['target_index'] == 1
+    chosen = decoded['query_indices'] == front['target']['query_index']
+    filtered = {key: value[chosen] for key, value in decoded.items()}
+    rematched = build_patch_masks(targets, filtered, cameras, intrinsic, (80, 100), mapping, PatchPlacementConfig())
+    assert rematched['target']['target_index'] == 0
+    joint = build_patch_masks(
+        targets,
+        decoded,
+        cameras,
+        intrinsic,
+        (80, 100),
+        mapping,
+        PatchPlacementConfig(cameras=CAMERA_CHANNELS),
+        target_index=front['target']['target_index']
+    )
+    assert joint['target'] == front['target']
 
 
 def test_patch_controls_share_support_rng_and_optimizer_initialization() -> None:
@@ -1441,11 +1527,26 @@ def test_patch_diagnostic_compares_and_replays_equal_mask_controls(
     import numpy as np
 
     from src.configs import LossConfig, PatchDiagnosticConfig, RobustnessEvaluationConfig
-    from src.engine import run_patch_diagnostic
+    from src.engine import (
+        recover_patch_calibration_jobs,
+        run_patch_calibration,
+        run_patch_diagnostic,
+        summarize_patch_calibrations,
+        summarize_patch_records,
+        verify_patch_calibration_job
+    )
+    from src.utils.data import artifact_sha256
+
+    support_mode = 'all'
 
     def factory(history: int, count: int) -> Dict:
         sample = sample_factory(history, count)
         sample['camera_extrinsics']['translation'][..., 2] = -10
+        if support_mode == 'front':
+            sample['camera_extrinsics']['translation'][..., 1:, 0] = 100
+        elif support_mode == 'non_front':
+            sample['camera_extrinsics']['translation'][..., 0, 0] = 100
+
         # Separate the capture ego pose from the fixture's shared camera dictionary.
         sample['camera_ego_poses'] = {
             'translation': torch.zeros_like(sample['camera_extrinsics']['translation']),
@@ -1578,6 +1679,176 @@ def test_patch_diagnostic_compares_and_replays_equal_mask_controls(
     assert complete['provenance']['sample_tokens'] == dataset.sample_tokens
     assert complete['coverage']['scheduled_frames'] == 6
     assert complete['coverage']['eligible_frames'] == 5
+    per_scene_path = evaluate_patch_scenes(
+        replace(multi, frame_indices=None, scene_frame_indices={'a': (1,), 'b': (2,)}),
+        'per-scene',
+        eligibility_only=True
+    )
+    per_scene = json.loads(per_scene_path.read_text())
+    assert per_scene['provenance']['sample_tokens'] == ['a1', 'b2']
+    assert not per_scene['provenance']['complete_scenes']
+    assert per_scene['coverage']['eligible_frames'] == 1
+
+    with patch('src.engine.patch_evaluation.optimize_patch', side_effect=AssertionError("Survey must not optimize")):
+        survey_path = evaluate_patch_scenes(
+            replace(multi, frame_indices=None),
+            'eligibility',
+            eligibility_only=True
+        )
+
+    survey = json.loads(survey_path.read_text())
+    assert survey['coverage']['scheduled_frames'] == 6
+    assert survey['coverage']['eligible_frames'] == 5
+    assert survey['coverage']['no_eligible_front_target'] == 1
+    assert 'arms' not in survey
+    assert sum(survey['scenes']['a'].values()) == 3
+    assert not (tmp_path / 'artifacts' / 'eligibility').exists()
+    assert (survey_path.parent / 'summary.csv').read_text().splitlines()[0].startswith('scene,eligible,')
+    coverage = survey['policy_coverage']
+    assert coverage['population_hierarchy_verified']
+    for policy in ('front', 'all_cameras', 'paired', 'legacy_paired'):
+        assert coverage['policies'][policy]['eligible_frames'] == 5
+        assert coverage['policies'][policy]['selected_target_observations'] == 5
+        assert coverage['policies'][policy]['rejection_reasons'] == {'no_clean_match': 1}
+
+    for name in ('frames', 'targets', 'strata', 'areas'):
+        assert (survey_path.parent / f'coverage_{name}.csv').exists()
+
+    # The survey commits each clean candidate once; predictions match the attack
+    # runner, whose trials are followed by a separate clean-state commit.
+    for observed, expected in zip(survey['frames'], complete['frames']):
+        observed_frame = json.loads(Path(observed['path']).read_text())
+        expected_frame = json.loads(Path(expected['path']).read_text())
+        assert observed_frame['clean_predictions'] == expected_frame['clean_predictions']
+
+    verification_config = replace(
+        multi,
+        scenes=('a',),
+        frame_indices=None,
+        scene_frame_indices={'a': (1,)}
+    )
+    verified_path = evaluate_patch_scenes(verification_config, 'verify-job-attempt01')
+    verified_report = json.loads(verified_path.read_text())
+    reference = next(row for row in survey['frames'] if row['sample_token'] == 'a1')
+    clean_frame = json.loads(Path(reference['path']).read_text())
+    job = {
+        'name': 'verify-job',
+        'policy': multi.selection_policy,
+        'scale': multi.scale,
+        'iterations': multi.iterations,
+        'samples': [{
+            'scene': 'a', 'frame_index': 1, 'sample_token': 'a1',
+            'target': clean_frame['target'], 'coverage_frame': reference
+        }]
+    }
+    recovery_plan = {
+        'base_config': asdict(multi),
+        'roots': {'output': str(tmp_path / 'outputs'), 'logs': str(tmp_path / 'logs'), 'artifacts': str(tmp_path / 'artifacts')},
+        'jobs': [job],
+        'code_sha256': {},
+        'coverage': {'path': str(survey_path), 'sha256': artifact_sha256(survey_path)},
+        'previous_decision': {'path': str(frozen), 'sha256': artifact_sha256(frozen)},
+        **{key: verified_report['provenance'][key] for key in ('checkpoint_sha256', 'source_sha256', 'partition_sha256')}
+    }
+    assert verify_patch_calibration_job(verified_path, job, recovery_plan) == verified_report
+    plan_path = tmp_path / 'recovery-plan.json'
+    plan_path.write_text(json.dumps(recovery_plan))
+    job_status = tmp_path / 'logs/jobs/verify-job.json'
+    job_status.parent.mkdir()
+    failed = {'status': 'failed', 'attempt': 1, 'error': 'Old verification failure'}
+    job_status.write_text(json.dumps(failed))
+    original = verified_path.read_text()
+    verified_report['arms']['clean']['detection']['mAP'] += 0.01
+    verified_path.write_text(json.dumps(verified_report))
+    with pytest.raises(ValueError, match='pooled metrics'):
+        recover_patch_calibration_jobs(plan_path)
+
+    assert json.loads(job_status.read_text()) == failed
+    verified_path.write_text(original)
+    assert recover_patch_calibration_jobs(plan_path) == ['verify-job']
+    recovered = json.loads(job_status.read_text())
+    assert recovered['status'] == 'complete' and recovered['attempt'] == 1
+    assert recovered['previous_status'] == failed
+    assert recover_patch_calibration_jobs(plan_path) == []
+    assert verified_path.read_text() == original
+
+    continuation = json.loads(plan_path.read_text())
+    continuation['continuation_of'] = {'path': str(plan_path), 'sha256': artifact_sha256(plan_path)}
+    continuation['jobs'][0]['iterations'] += 1
+    continuation_path = tmp_path / 'changed-plan.json'
+    continuation_path.write_text(json.dumps(continuation))
+    with pytest.raises(ValueError, match='preserve the frozen experimental plan'):
+        recover_patch_calibration_jobs(continuation_path)
+
+    with patch('torch.cuda.is_available', return_value=False):
+        with pytest.raises(RuntimeError, match='CUDA devices are unavailable'):
+            run_patch_calibration(plan_path, ['cuda:1'])
+
+    assert not (tmp_path / 'logs/status.json').exists()
+    assert json.loads(job_status.read_text()) == recovered
+
+    repeated_path = evaluate_patch_scenes(replace(multi, iterations=2), 'longer')
+    comparison = summarize_patch_calibrations([summary_path, repeated_path])
+    assert comparison['paired_inputs_masks_and_controls_verified']
+    assert comparison['variants']['longer']['coverage']['eligible_frames'] == 3
+
+    policy_reports = {}
+    for policy, arm_count in (('front', 9), ('all_cameras', 9), ('paired', 18)):
+        policy_path = evaluate_patch_scenes(replace(multi, selection_policy=policy), policy)
+        policy_report = json.loads(policy_path.read_text())
+        policy_reports[policy] = policy_path
+        assert policy_report['selection_policy'] == policy
+        assert policy_report['coverage']['eligible_frames'] == 3
+        assert policy_report['coverage']['no_clean_match'] == 1
+        assert len(policy_report['arms']) == arm_count + 1
+        frame = json.loads(Path(policy_report['frames'][0]['path']).read_text())
+        assert frame['selection_policy'] == policy
+        assert frame['candidate_counts']['clean_matches'] == 1
+        assert len(frame['candidates'][0]['placements']) == 6
+        assert frame['eligibility_reason'] == 'eligible'
+        assert all(arm['rgb_replay_exact'] and arm['prediction_replay_verified'] for arm in frame['arms'].values())
+
+    first = json.loads(Path(summary['frames'][0]['path']).read_text())
+    incompatible = {**first, 'sample_token': 'different', 'selection_policy': 'paired'}
+    with pytest.raises(ValueError, match='one recognized selection policy'):
+        summarize_patch_records([first, incompatible])
+    with pytest.raises(ValueError, match='source, schedule'):
+        summarize_patch_calibrations([policy_reports['front'], policy_reports['all_cameras']])
+
+    longer_front = evaluate_patch_scenes(replace(multi, selection_policy='front', iterations=2), 'front-longer')
+    front_comparison = summarize_patch_calibrations([policy_reports['front'], longer_front])
+    assert len(front_comparison['variants']['front']['paired_objective_comparisons']) == 3
+
+    support_mode = 'front'
+    front_only = run_patch_diagnostic(replace(config, selection_policy='front'), 'only-front-support')
+    assert json.loads(front_only.read_text())['status'] == 'complete'
+    paired_only = run_patch_diagnostic(replace(config, selection_policy='paired'), 'no-paired-support')
+    rejected = json.loads(paired_only.read_text())
+    assert rejected['status'] == 'no_multiview_support' and not rejected['arms']
+    support_mode = 'non_front'
+    non_front = run_patch_diagnostic(replace(config, selection_policy='all_cameras'), 'only-non-front-support')
+    non_front_report = json.loads(non_front.read_text())
+    assert non_front_report['status'] == 'complete'
+    assert non_front_report['candidate_counts']['front_supported'] == 0
+    with patch('src.engine.patch_evaluation.optimize_patch', side_effect=AssertionError("Survey must not optimize")):
+        surveyed = evaluate_patch_scenes(replace(multi, selection_policy='front'), 'no-front-survey', eligibility_only=True)
+
+    rejected_survey = json.loads(surveyed.read_text())
+    assert rejected_survey['coverage']['no_camera_support'] == 3
+    assert rejected_survey['coverage']['no_clean_match'] == 1
+    assert rejected_survey['coverage']['eligible_frames'] == 0
+    assert rejected_survey['policy_coverage']['policies']['all_cameras']['eligible_frames'] == 3
+    assert rejected_survey['policy_coverage']['policies']['paired']['eligible_frames'] == 0
+    support_mode = 'all'
+
+    with pytest.raises(ValueError, match='source, schedule'):
+        summarize_patch_calibrations([summary_path, complete_path])
+
+    changed_frame = Path(json.loads(repeated_path.read_text())['frames'][0]['path'])
+    changed_frame.write_text(changed_frame.read_text() + ' ')
+    with pytest.raises(ValueError, match='hash mismatch'):
+        summarize_patch_calibrations([summary_path, repeated_path])
+
     assert all(arm['detection']['num_samples'] == 6 for arm in complete['arms'].values())
 
 
@@ -1662,3 +1933,84 @@ def test_patch_summary_keeps_ineligible_frames_and_counts_disappearances() -> No
     records[0]['status'] = 'failed'
     with pytest.raises(ValueError, match='Incomplete'):
         summarize_patch_records(records)
+
+
+def test_patch_calibration_freezes_clean_strata_and_disjoint_confirmation(tmp_path: Path) -> None:
+    from dataclasses import replace
+
+    from src.configs import PatchDiagnosticConfig
+    from src.engine import prepare_patch_calibration
+    from src.utils.data import artifact_sha256
+
+    config = PatchDiagnosticConfig.load('configs/adversarial/patch.yaml')
+    source, manifest = tmp_path / 'source.json', tmp_path / 'manifest.json'
+    source.write_text('{}')
+    manifest.write_text('{}')
+    config = replace(
+        config,
+        evaluation=replace(
+            config.evaluation,
+            source_path=str(source),
+            manifest_path=str(manifest),
+            output_dir=str(tmp_path / 'outputs'),
+            logging_dir=str(tmp_path / 'logs')
+        ),
+        artifact_dir=str(tmp_path / 'artifacts')
+    )
+    references, scenes = [], [f'scene-{index:04d}' for index in range(30)]
+    for index, scene in enumerate(scenes):
+        target = {'annotation_token': f'ann-{index}', 'target_index': 0, 'label': index % 3}
+        placement = {'status': 'placed', 'pixel_area': 100 + index, 'clipped': index % 2 == 0}
+        placements = {'CAM_FRONT': placement, 'CAM_FRONT_LEFT': placement}
+        selected = {'status': 'eligible', 'target': target, 'placements': {
+            'front': placements, 'joint': placements, 'all_cameras': placements
+        }}
+        frame = {
+            'scene': scene,
+            'frame_index': index % 5,
+            'sample_token': f'sample-{index}',
+            'targets': {'boxes': [[index + 1., 0., 0.]]},
+            'candidates': [{'target': target, 'placements': placements}],
+            'policy_selections': {policy: selected for policy in ('front', 'all_cameras', 'paired', 'legacy_paired')}
+        }
+        path = tmp_path / f'{scene}.json'
+        path.write_text(json.dumps(frame))
+        references.append({'path': str(path), 'sha256': artifact_sha256(path), 'sample_token': frame['sample_token']})
+
+    census = {
+        'status': 'complete',
+        'provenance': {
+            'eligibility_only': True,
+            'complete_scenes': True,
+            'checkpoint_sha256': 'checkpoint',
+            'source_sha256': artifact_sha256(source),
+            'partition_sha256': artifact_sha256(manifest),
+            'sample_tokens': [row['sample_token'] for row in references],
+            'config': {'scenes': scenes, 'scale': 0.2, 'match_distance': 2., 'near_depth': 0.1}
+        },
+        'frames': references
+    }
+    coverage = tmp_path / 'coverage.json'
+    coverage.write_text(json.dumps(census))
+    previous = tmp_path / 'previous.json'
+    previous.write_text(json.dumps({
+        'checkpoint_sha256': 'checkpoint',
+        'selection': {'calibration_scenes': scenes[:4], 'confirmation_scenes': scenes[4:6]}
+    }))
+    first = prepare_patch_calibration(config, coverage, previous, 'first')
+    second = prepare_patch_calibration(config, coverage, previous, 'second')
+    plan = json.loads(first.read_text())
+    assert plan['selections'] == json.loads(second.read_text())['selections']
+    assert not set(plan['calibration_scene_pool']) & set(plan['confirmation_scene_pool'])
+    assert not set(scenes[:6]) & set(plan['confirmation_scene_pool'])
+    assert len(plan['jobs']) == 30
+    for stages in plan['selections'].values():
+        for stage, count in (('calibration', 8), ('confirmation', 4)):
+            chosen = stages[stage]
+            assert len(chosen) == len({row['scene'] for row in chosen}) == count
+            assert len({row['target']['label'] for row in chosen}) == 3
+            assert {row['scene'] for row in chosen} <= set(plan[f'{stage}_scene_pool'])
+
+    Path(references[0]['path']).write_text('{}')
+    with pytest.raises(ValueError, match='hash mismatch'):
+        prepare_patch_calibration(config, coverage, previous, 'corrupted')

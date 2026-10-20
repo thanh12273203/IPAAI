@@ -18,17 +18,18 @@ from .evaluator import BEVFormerInference
 from .temporal import TemporalBEVCandidate, TemporalBEVState
 from ..attacks import (
     build_patch_controls,
-    build_patch_masks,
     build_patch_objective,
+    enumerate_patch_candidates,
     evaluate_localization_targets,
     optimize_patch,
+    select_patch_masks,
     summarize_localization
 )
 from ..configs import LossConfig, PatchDiagnosticConfig, PatchPlacementConfig
 from ..contracts import BEVBatch
 from ..utils import NuScenesDetectionMetrics
 from ..utils.data import (
-    CAMERA_CHANNELS,
+    DETECTION_CLASSES,
     ImagePreprocessor,
     artifact_sha256,
     bevformer_collate_fn,
@@ -54,7 +55,8 @@ def _evaluate_patch_frame(
     artifacts: Path,
     report: Dict[str, Any],
     report_path: Path,
-    loss_config: LossConfig
+    loss_config: LossConfig,
+    eligibility_only: bool = False
 ) -> Dict[str, Any]:
     model = inference.model
     device = batch['images'].device
@@ -67,7 +69,8 @@ def _evaluate_patch_frame(
         return state.candidate(model, normalized)
 
     with torch.no_grad():
-        clean = model.detection_head.decode(candidate(rgb).output)[0]
+        clean_candidate = candidate(rgb)
+        clean = model.detection_head.decode(clean_candidate.output)[0]
 
     report['clean_predictions'] = {key: value.cpu().tolist() for key, value in clean.items()}
     report['targets'] = {key: targets[key].cpu().tolist() for key in ('boxes', 'labels')}
@@ -78,44 +81,81 @@ def _evaluate_patch_frame(
         match_distance=config.match_distance,
         objective='orientation'
     )
-    front = build_patch_masks(
+    candidates = enumerate_patch_candidates(
         targets=targets,
         clean_decoded=clean,
         camera_from_ego=batch['camera_from_ego'][0, -1],
         intrinsics=batch['camera_intrinsics'][0, -1],
-        image_size=(inference.data_config.image_size[0], inference.data_config.image_size[1]),
+        image_size=inference.data_config.image_size,
         instance_tokens=mapping,
         config=placement_config
     )
-    if front['status'] != 'placed':
-        report['status'] = 'no_eligible_front_target'
+    selection = select_patch_masks(
+        candidates=candidates,
+        config=placement_config,
+        image_size=inference.data_config.image_size,
+        device=device,
+        policy=config.selection_policy
+    )
+    report['selection_policy'] = config.selection_policy
+    report['target_policy'] = _TARGET_POLICIES[config.selection_policy]
+    report['eligibility_reason'] = selection['status']
+    report['candidates'] = candidates
+    report['candidate_counts'] = {
+        'clean_matches': len(candidates),
+        'front_supported': sum(item['placements']['CAM_FRONT']['status'] == 'placed' for item in candidates),
+        'any_camera_supported': sum(any(value['status'] == 'placed' for value in item['placements'].values()) for item in candidates),
+        'paired_supported': sum(
+            item['placements']['CAM_FRONT']['status'] == 'placed'
+            and sum(value['status'] == 'placed' for value in item['placements'].values()) >= 2
+            for item in candidates
+        )
+    }
+    report['placement_status_counts'] = dict(Counter(
+        value['status'] for item in candidates for value in item['placements'].values()
+    ))
+    report['target'] = selection['target']
+    if eligibility_only:
+        report['policy_selections'] = {}
+        for policy in _TARGET_POLICIES:
+            chosen = selection if policy == config.selection_policy else select_patch_masks(
+                candidates=candidates,
+                config=placement_config,
+                image_size=inference.data_config.image_size,
+                device=device,
+                policy=policy
+            )
+            report['policy_selections'][policy] = {
+                'status': chosen['status'],
+                'target': chosen['target'],
+                'placements': {name: arm['placements'] for name, arm in chosen['arms'].items()}
+            }
+
+        state.commit(clean_candidate)
+
+    if selection['target'] is not None:
+        report['clean_target_survival'] = evaluate_localization_targets(
+            predictions=clean,
+            targets=targets,
+            associations=[selection['target']],
+            match_distance=config.match_distance
+        )
+
+    if selection['status'] != 'eligible':
+        status = selection['status']
+        if config.selection_policy == 'legacy_paired' and status != 'no_multiview_support':
+            status = 'no_eligible_front_target'
+
+        report['status'] = status
         _write_report(report_path, report)
         return report
 
-    # Restrict geometry selection to the same clean query in both arms.
-    selected = clean['query_indices'] == front['target']['query_index']
-    selected_clean = {key: value[selected] for key, value in clean.items()}
-    joint = build_patch_masks(
-        targets=targets,
-        clean_decoded=selected_clean,
-        camera_from_ego=batch['camera_from_ego'][0, -1],
-        intrinsics=batch['camera_intrinsics'][0, -1],
-        image_size=(inference.data_config.image_size[0], inference.data_config.image_size[1]),
-        instance_tokens=mapping,
-        config=replace(placement_config, cameras=CAMERA_CHANNELS)
-    )
-    if joint['target'] != front['target']:
-        raise RuntimeError("Paired camera arms selected different objects.")
-
-    report['target'] = front['target']
-    report['clean_target_survival'] = evaluate_localization_targets(
-        predictions=clean,
-        targets=targets,
-        associations=[front['target']],
-        match_distance=config.match_distance
-    )
-    if sum(item['status'] == 'placed' for item in joint['placements'].values()) < 2:
-        report['status'] = 'no_multiview_support'
+    placements = selection['arms']
+    if eligibility_only:
+        report.update(
+            status='eligible',
+            placements={name: placement['placements'] for name, placement in placements.items()}
+        )
         _write_report(report_path, report)
         return report
 
@@ -124,13 +164,13 @@ def _evaluate_patch_frame(
     for objective_name in ('classification', 'planar_center', 'orientation'):
         criterion = build_patch_objective(
             config=replace(placement_config, objective=objective_name),
-            placement=front,
+            placement=next(iter(placements.values())),
             clean_decoded=clean,
             targets=targets,
             loss_config=loss_config,
             center_range=inference.data_config.center_range
         )
-        for arm, placement in (('front', front), ('joint', joint)):
+        for arm, placement in placements.items():
             support = placement['mask'].expand_as(rgb)
 
             def objective(value: Tensor) -> Tensor:
@@ -221,7 +261,7 @@ def _evaluate_patch_frame(
                     'target_survival': evaluate_localization_targets(
                         predictions=decoded,
                         targets=targets,
-                        associations=[front['target']],
+                        associations=[selection['target']],
                         match_distance=config.match_distance
                     ),
                     'predictions': {key: value.cpu().tolist() for key, value in decoded.items()}
@@ -262,7 +302,7 @@ def _evaluate_patch_frame(
 
 def run_patch_diagnostic(config: PatchDiagnosticConfig, run_name: str) -> Path:
     """
-    Compare front-only and joint eligible-view patches on one fixed clean target.
+    Compare optimized patches and equal-mask controls under one selection policy.
 
     Parameters
     ----------
@@ -274,16 +314,17 @@ def run_patch_diagnostic(config: PatchDiagnosticConfig, run_name: str) -> Path:
     Returns
     -------
     Path
-        Report with three objectives and paired camera arms, exact RGB replay,
+        Report with three objectives and policy-specific camera arms, exact RGB replay,
         per-view support, objective traces, selected-target survival, and equal-mask
         optimized/random-texture/constant-color comparisons.
 
     Notes
     -----
     Rebuild clean history chronologically. Trial states are never committed.
-    Select one front-eligible non-cone object, then hold its clean association
-    fixed across every arm. Joint support must include at least two views;
-    otherwise report an explicit ineligible diagnostic. Full-range RGB textures
+    Enumerate all non-cone clean associations before applying the declared
+    selection policy. Each experiment holds one target fixed across its arms.
+    Front-only and all-camera experiments have independent eligibility; paired
+    experiments require front plus another view of one object. Full-range RGB textures
     are independent across views. Each support receives one seeded random control
     and one configured constant-color control, without objective selection.
     Controls share RGB across objectives and overlapping front/joint support.
@@ -298,7 +339,7 @@ def run_patch_diagnostic(config: PatchDiagnosticConfig, run_name: str) -> Path:
     logs = Path(config.evaluation.logging_dir) / run_name
     artifacts = Path(config.artifact_dir) / run_name
     roots = (output, logs, artifacts)
-    if len({path.resolve() for path in roots}) != 3 or any(path.exists() for path in roots):
+    if len({path.resolve() for path in roots}) != len(roots) or any(path.exists() for path in roots):
         raise ValueError("Patch output, logs, and artifacts must be distinct new directories.")
 
     source, partition = load_adversarial_experiment(config.evaluation.manifest_path, config.evaluation.source_path)
@@ -394,15 +435,35 @@ def run_patch_diagnostic(config: PatchDiagnosticConfig, run_name: str) -> Path:
     return output / 'report.json'
 
 
-_PATCH_ARMS = tuple(
-    f'{objective}_{camera}{suffix}'
-    for objective in ('classification', 'planar_center', 'orientation')
-    for camera in ('front', 'joint')
-    for suffix in ('', '_random_texture', '_constant_color')
-)
+_TARGET_POLICIES = {
+    'front': 'first_clean_matched_non_cone_target_with_front_support',
+    'all_cameras': 'first_clean_matched_non_cone_target_with_any_camera_support',
+    'paired': 'first_clean_matched_non_cone_target_with_front_and_another_view',
+    'legacy_paired': 'fixed_front_eligible_non_cone_target_with_at_least_two_joint_views'
+}
 
 
-_INELIGIBLE = ('no_eligible_front_target', 'no_multiview_support')
+def _patch_arms(policy: str) -> Sequence[str]:
+    cameras = {
+        'front': ('front',),
+        'all_cameras': ('all_cameras',),
+        'paired': ('front', 'joint'),
+        'legacy_paired': ('front', 'joint')
+    }[policy]
+    return tuple(
+        f'{objective}_{camera}{suffix}'
+        for objective in ('classification', 'planar_center', 'orientation')
+        for camera in cameras
+        for suffix in ('', '_random_texture', '_constant_color')
+    )
+
+
+def _ineligible_statuses(policy: str) -> Sequence[str]:
+    if policy == 'legacy_paired':
+        return ('no_eligible_front_target', 'no_multiview_support')
+
+    statuses = ('no_clean_match', 'no_camera_support', 'empty_patch_support')
+    return (*statuses, 'no_multiview_support') if policy == 'paired' else statuses
 
 
 def summarize_patch_records(records: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
@@ -425,17 +486,24 @@ def summarize_patch_records(records: Sequence[Dict[str, Any]]) -> Dict[str, Any]
     if not tokens or len(set(tokens)) != len(tokens):
         raise ValueError("Patch evaluation requires nonempty, unique scheduled samples.")
 
-    metrics = {name: NuScenesDetectionMetrics() for name in ('clean', *_PATCH_ARMS)}
+    policies = {record.get('selection_policy', 'legacy_paired') for record in records}
+    if len(policies) != 1 or not policies.issubset(_TARGET_POLICIES):
+        raise ValueError("Patch summaries require one recognized selection policy.")
+
+    policy = policies.pop()
+    arms = _patch_arms(policy)
+    ineligible = _ineligible_statuses(policy)
+    metrics = {name: NuScenesDetectionMetrics() for name in ('clean', *arms)}
     localization = {name: [] for name in metrics}
     statuses = {name: Counter() for name in metrics}
     coverage = Counter()
     for record in records:
         status = record['status']
-        if status not in ('complete', *_INELIGIBLE):
+        if status not in ('complete', *ineligible):
             raise ValueError("Incomplete patch frames cannot enter final metrics.")
-        if status == 'complete' and set(record['arms']) != set(_PATCH_ARMS):
-            raise ValueError("Eligible patch frames require all paired comparison arms.")
-        if status in _INELIGIBLE and record['arms']:
+        if status == 'complete' and set(record['arms']) != set(arms):
+            raise ValueError("Eligible patch frames require all comparison arms for their selection policy.")
+        if status in ineligible and record['arms']:
             raise ValueError("Ineligible patch frames cannot contain partial attack arms.")
 
         coverage[status] += 1
@@ -459,12 +527,13 @@ def summarize_patch_records(records: Sequence[Dict[str, Any]]) -> Dict[str, Any]
     return {
         'scope': "Pooled prepared-ego-box metrics over exactly the scheduled development frames; not official full-validation scoring.",
         'temporal_protocol': 'isolated_frames_with_clean_history',
-        'target_policy': 'fixed_front_eligible_non_cone_target_with_at_least_two_joint_views',
+        'selection_policy': policy,
+        'target_policy': _TARGET_POLICIES[policy],
         'coverage': {
             'scheduled_frames': len(records),
             'eligible_frames': coverage['complete'],
             'eligible_fraction': coverage['complete'] / len(records),
-            **{reason: coverage[reason] for reason in _INELIGIBLE}
+            **{reason: coverage[reason] for reason in ineligible}
         },
         'arms': {
             name: {
@@ -478,9 +547,164 @@ def summarize_patch_records(records: Sequence[Dict[str, Any]]) -> Dict[str, Any]
     }
 
 
-def evaluate_patch_scenes(config: PatchDiagnosticConfig, run_name: str) -> Path:
+def _coverage_bin(value: float, boundaries: Sequence[int]) -> str:
+    for lower, upper in zip(boundaries, boundaries[1:]):
+        if lower <= value < upper:
+            return f'{lower}-{upper}'
+
+    return f'{boundaries[-1]}+'
+
+
+def _summarize_patch_coverage(records: Sequence[Dict[str, Any]], output: Path) -> Dict[str, Any]:
+    tokens = [record['sample_token'] for record in records]
+    if not tokens or len(tokens) != len(set(tokens)):
+        raise ValueError("Coverage requires nonempty, unique scheduled observations.")
+
+    policies, frame_rows, target_rows, area_rows, strata = {}, [], [], [], []
+    for policy in _TARGET_POLICIES:
+        counts = Counter(record['policy_selections'][policy]['status'] for record in records)
+        scenes = {}
+        for scene in sorted({record['scene'] for record in records}):
+            reasons = Counter(
+                record['policy_selections'][policy]['status'] for record in records if record['scene'] == scene
+            )
+            scenes[scene] = {'scheduled_frames': sum(reasons.values()), **dict(reasons)}
+
+        rows = []
+        for record in records:
+            chosen = record['policy_selections'][policy]
+            selected = chosen['target']['annotation_token'] if chosen['status'] == 'eligible' else None
+            frame_rows.append({
+                'policy': policy,
+                'scene': record['scene'],
+                'frame_index': record['frame_index'],
+                'sample_token': record['sample_token'],
+                'status': chosen['status'],
+                'selected_annotation_token': selected
+            })
+            for arm, placements in chosen['placements'].items():
+                placed = [item for item in placements.values() if item['status'] == 'placed']
+                area_rows.append({
+                    'policy': policy,
+                    'scene': record['scene'],
+                    'sample_token': record['sample_token'],
+                    'annotation_token': selected,
+                    'arm': arm,
+                    'patched_cameras': len(placed),
+                    'pixel_area': sum(item['pixel_area'] for item in placed),
+                    'six_camera_area_fraction': sum(item['image_area_fraction'] for item in placed) / 6,
+                    'clipped_views': sum(item['clipped'] for item in placed)
+                })
+
+            for candidate in record['candidates']:
+                target = candidate['target']
+                placed = {
+                    name: item for name, item in candidate['placements'].items() if item['status'] == 'placed'
+                }
+                front = 'CAM_FRONT' in placed
+                eligible = {
+                    'front': front,
+                    'all_cameras': bool(placed),
+                    'paired': front and len(placed) >= 2,
+                    'legacy_paired': target['annotation_token'] == selected
+                }[policy]
+                area = (
+                    placed.get('CAM_FRONT', {}).get('pixel_area', 0) if policy == 'front' else
+                    sum(item['pixel_area'] for item in placed.values())
+                )
+                box = record['targets']['boxes'][target['target_index']]
+                distance = float(np.hypot(box[0], box[1]))
+                rows.append({
+                    'policy': policy,
+                    'scene': record['scene'],
+                    'sample_token': record['sample_token'],
+                    'annotation_token': target['annotation_token'],
+                    'instance_token': target['instance_token'],
+                    'class': DETECTION_CLASSES[target['label']],
+                    'distance_m': distance,
+                    'distance_bin_m': _coverage_bin(distance, (0, 10, 20, 30, 40, 50)),
+                    'supported_cameras': len(placed),
+                    'pixel_area': area,
+                    'pixel_area_bin': _coverage_bin(area, (0, 1, 100, 1000, 10000)),
+                    'eligible': eligible,
+                    'selected': target['annotation_token'] == selected
+                })
+
+        target_rows.extend(rows)
+        for dimension in ('scene', 'class', 'distance_bin_m', 'supported_cameras', 'pixel_area_bin'):
+            for value in sorted({row[dimension] for row in rows}, key=str):
+                group = [row for row in rows if row[dimension] == value]
+                strata.append({
+                    'policy': policy,
+                    'dimension': dimension,
+                    'value': value,
+                    'candidate_observations': len(group),
+                    'eligible_target_observations': sum(row['eligible'] for row in group),
+                    'selected_target_observations': sum(row['selected'] for row in group),
+                    'frames_with_candidate': len({row['sample_token'] for row in group}),
+                    'frames_with_eligible_candidate': len({row['sample_token'] for row in group if row['eligible']})
+                })
+
+        policies[policy] = {
+            'scheduled_frames': len(records),
+            'eligible_frames': counts['eligible'],
+            'eligible_fraction': counts['eligible'] / len(records),
+            'rejection_reasons': {key: value for key, value in counts.items() if key != 'eligible'},
+            'scenes_with_eligible_frames': sum(values.get('eligible', 0) > 0 for values in scenes.values()),
+            'candidate_observations': len(rows),
+            'eligible_target_observations': sum(row['eligible'] for row in rows),
+            'selected_target_observations': sum(row['selected'] for row in rows),
+            'unique_selected_instances': len({row['instance_token'] for row in rows if row['selected']}),
+            'scenes': scenes
+        }
+
+    populations = {
+        policy: {record['sample_token'] for record in records if record['policy_selections'][policy]['status'] == 'eligible'}
+        for policy in _TARGET_POLICIES
+    }
+    if not populations['legacy_paired'] <= populations['paired'] <= populations['front'] <= populations['all_cameras']:
+        raise ValueError("Patch policy populations violate the expected support hierarchy.")
+
+    for filename, rows, columns in (
+        ('coverage_frames.csv', frame_rows, ('policy', 'scene', 'frame_index', 'sample_token', 'status', 'selected_annotation_token')),
+        ('coverage_targets.csv', target_rows, (
+            'policy', 'scene', 'sample_token', 'annotation_token', 'instance_token', 'class',
+            'distance_m', 'distance_bin_m', 'supported_cameras', 'pixel_area', 'pixel_area_bin', 'eligible', 'selected'
+        )),
+        ('coverage_strata.csv', strata, (
+            'policy', 'dimension', 'value', 'candidate_observations', 'eligible_target_observations',
+            'selected_target_observations', 'frames_with_candidate', 'frames_with_eligible_candidate'
+        )),
+        ('coverage_areas.csv', area_rows, (
+            'policy', 'scene', 'sample_token', 'annotation_token', 'arm', 'patched_cameras',
+            'pixel_area', 'six_camera_area_fraction', 'clipped_views'
+        ))
+    ):
+        with (output / filename).open('w', newline='', encoding='utf-8') as stream:
+            writer = csv.DictWriter(stream, fieldnames=columns)
+            writer.writeheader()
+            writer.writerows(rows)
+
+    return {
+        'scope': "All policies share one clean chronological prediction pass; no attacks or temporal tracks evaluated.",
+        'candidate_denominator': "Clean-matched non-cone object observations; repeated instances across frames count separately.",
+        'legacy_candidate_eligibility': "Only the selected first-front object can qualify under the historical policy.",
+        'distance': "Planar distance from current ego origin in meters; bins are lower-inclusive, upper-exclusive.",
+        'area': "Actual clipped pixels, without RGB-channel multiplication; front uses front area, other policies sum supported views.",
+        'area_fraction': "Selected-arm area divided by all six image areas, including unpatched cameras.",
+        'visibility': "Projection support does not establish visibility through occluders.",
+        'population_hierarchy_verified': True,
+        'policies': policies
+    }
+
+
+def evaluate_patch_scenes(
+    config: PatchDiagnosticConfig,
+    run_name: str,
+    eligibility_only: bool = False
+) -> Path:
     """
-    Pool paired patch metrics across explicitly scheduled development scenes.
+    Pool policy-specific patch metrics across scheduled development scenes.
 
     Parameters
     ----------
@@ -490,6 +714,10 @@ def evaluate_patch_scenes(config: PatchDiagnosticConfig, run_name: str) -> Path:
         diagnostic frames while retaining every preceding clean history frame.
     run_name : str
         New directory name shared by outputs, logs, and saved patch textures.
+    eligibility_only : bool
+        Survey the same clean target/mask policy without optimizing or saving
+        patches. Also compare all four selection policies using the same clean
+        predictions and write frame, candidate, stratum, and selected-area CSVs.
 
     Returns
     -------
@@ -501,8 +729,10 @@ def evaluate_patch_scenes(config: PatchDiagnosticConfig, run_name: str) -> Path:
     -----
     Attack trials never update memory. Commit only the clean observation once
     per chronological frame. Ineligible frames remain in all detection metrics
-    as clean observations. Conditional target metrics include only the common
-    paired-eligible population, with missing detections counted as failures.
+    as clean observations. Conditional target metrics include only the declared
+    policy's eligible population, with missing detections counted as failures.
+    Reports without a selection policy retain the historical paired meaning;
+    records from different policies cannot be pooled.
     Seeds depend on the sample token, independently of scene execution order.
     Existing runs are rejected; incomplete runs never receive final metrics.
     This is prepared-box evaluation, not official full-validation nuScenes NDS.
@@ -515,8 +745,8 @@ def evaluate_patch_scenes(config: PatchDiagnosticConfig, run_name: str) -> Path:
     output = Path(config.evaluation.output_dir) / run_name
     logs = Path(config.evaluation.logging_dir) / run_name
     artifacts = Path(config.artifact_dir) / run_name
-    roots = (output, logs, artifacts)
-    if len({path.resolve() for path in roots}) != 3 or any(path.exists() for path in roots):
+    roots = (output, logs) if eligibility_only else (output, logs, artifacts)
+    if len({path.resolve() for path in roots}) != len(roots) or any(path.exists() for path in roots):
         raise ValueError("Patch output, logs, and artifacts must be distinct new directories.")
 
     source, partition = load_adversarial_experiment(config.evaluation.manifest_path, config.evaluation.source_path)
@@ -537,6 +767,9 @@ def evaluate_patch_scenes(config: PatchDiagnosticConfig, run_name: str) -> Path:
             if dataset.samples[token]['scene_token'] == available[name]['token']
         ]
         frames = list(range(len(indices))) if config.frame_indices is None else list(config.frame_indices)
+        if config.scene_frame_indices is not None:
+            frames = list(config.scene_frame_indices[name])
+
         if not indices or any(frame >= len(indices) for frame in frames):
             raise ValueError("Patch schedule contains an empty scene or an out-of-range frame index.")
 
@@ -563,7 +796,8 @@ def evaluate_patch_scenes(config: PatchDiagnosticConfig, run_name: str) -> Path:
         'preprocessing': asdict(inference.data_config),
         'environment': environment,
         'seed_algorithm': 'base_plus_sha256_sample_token_mod_2**63',
-        'complete_scenes': config.frame_indices is None
+        'complete_scenes': config.frame_indices is None and config.scene_frame_indices is None,
+        'eligibility_only': eligibility_only
     }
     for path in roots:
         path.mkdir(parents=True, exist_ok=False)
@@ -586,7 +820,9 @@ def evaluate_patch_scenes(config: PatchDiagnosticConfig, run_name: str) -> Path:
                     seed = (config.seed + int(hashlib.sha256(token.encode('utf-8')).hexdigest(), 16)) % 2**63
                     frame_config = replace(config, seed=seed)
                     frame_artifacts = artifacts / scene / f'{frame:04d}'
-                    frame_artifacts.mkdir(parents=True, exist_ok=False)
+                    if not eligibility_only:
+                        frame_artifacts.mkdir(parents=True, exist_ok=False)
+
                     frame_output = output / scene
                     frame_output.mkdir(parents=True, exist_ok=True)
                     report_path = frame_output / f'{frame:04d}.json'
@@ -613,7 +849,8 @@ def evaluate_patch_scenes(config: PatchDiagnosticConfig, run_name: str) -> Path:
                         artifacts=frame_artifacts,
                         report=report,
                         report_path=report_path,
-                        loss_config=LossConfig(**source['contract']['loss'])
+                        loss_config=LossConfig(**source['contract']['loss']),
+                        eligibility_only=eligibility_only
                     )
                     records.append(report)
                     references.append({'path': str(report_path), 'sha256': artifact_sha256(report_path), 'sample_token': token})
@@ -621,18 +858,51 @@ def evaluate_patch_scenes(config: PatchDiagnosticConfig, run_name: str) -> Path:
                     _write_report(logs / 'status.json', status)
                     print(f"Patch evaluation {len(records)}/{len(tokens)}: {scene} frame {frame}, {report['status']}", flush=True)
 
-                normalized = batch.copy()
-                normalized['images'] = transform.normalize(batch['images'])
-                state.forward(model, normalized)
+                if not eligibility_only or frame not in selected[scene]:
+                    normalized = batch.copy()
+                    normalized['images'] = transform.normalize(batch['images'])
+                    state.forward(model, normalized)
+
                 warmup.append(token)
 
-        report = summarize_patch_records(records)
+        policy = config.selection_policy
+        ineligible = _ineligible_statuses(policy)
+        if eligibility_only:
+            coverage = Counter(record['status'] for record in records)
+            if set(coverage) - {'eligible', *ineligible}:
+                raise ValueError("Eligibility survey contains incomplete frame reports.")
+
+            report = {
+                'scope': "Clean development eligibility survey; no patches optimized or attack metrics computed.",
+                'selection_policy': policy,
+                'target_policy': _TARGET_POLICIES[policy],
+                'coverage': {
+                    'scheduled_frames': len(records),
+                    'eligible_frames': coverage['eligible'],
+                    'eligible_fraction': coverage['eligible'] / len(records),
+                    **{reason: coverage[reason] for reason in ineligible}
+                },
+                'scenes': {
+                    scene: dict(Counter(record['status'] for record in records if record['scene'] == scene))
+                    for scene in config.scenes
+                }
+            }
+            report['policy_coverage'] = _summarize_patch_coverage(records, output)
+        else:
+            report = summarize_patch_records(records)
+
         report.update(status='complete', provenance=provenance, frames=references)
         with (output / 'summary.csv').open('w', newline='', encoding='utf-8') as stream:
-            columns = ['arm', 'mAP', 'mAP_change_from_clean', 'mATE', 'mAOE', 'survival_rate', 'translation_error_m', 'orientation_error_rad']
+            columns = (
+                ['scene', 'eligible', *ineligible] if eligibility_only else
+                ['arm', 'mAP', 'mAP_change_from_clean', 'mATE', 'mAOE', 'survival_rate', 'translation_error_m', 'orientation_error_rad']
+            )
             writer = csv.DictWriter(stream, fieldnames=columns)
             writer.writeheader()
-            for name, arm in report['arms'].items():
+            for scene, counts in report.get('scenes', {}).items():
+                writer.writerow({'scene': scene, **{key: counts.get(key, 0) for key in columns[1:]}})
+
+            for name, arm in report.get('arms', {}).items():
                 writer.writerow({
                     'arm': name,
                     **{key: arm['detection'][key] for key in ('mAP', 'mATE', 'mAOE')},
@@ -651,3 +921,139 @@ def evaluate_patch_scenes(config: PatchDiagnosticConfig, run_name: str) -> Path:
 
     _write_report(logs / 'status.json', status)
     return output / 'metrics.json'
+
+
+def summarize_patch_calibrations(report_paths: Sequence[Path]) -> Dict[str, Any]:
+    """
+    Compare completed strength variants on identical development observations.
+
+    Parameters
+    ----------
+    report_paths : Sequence[Path]
+        At least two multi-scene patch metrics reports. Only iteration count,
+        step size, restart count, and execution device may differ.
+
+    Returns
+    -------
+    Dict
+        Paired coverage, detection survival, survivor localization, global
+        diagnostic mAP, objective gains against both equal-mask controls, and
+        runtime. No automatic claim of convergence or evaluation-set selection.
+
+    Notes
+    -----
+    Verify report references and patch hashes before comparison. Seeds, target
+    identities, masks, clean observations/history, and control textures must
+    agree. Ineligible scheduled samples remain in pooled detection metrics.
+    """
+    if len(report_paths) < 2 or len({Path(path).resolve() for path in report_paths}) != len(report_paths):
+        raise ValueError("Calibration comparison requires at least two distinct reports.")
+
+    baseline = None
+    baseline_frames = None
+    variants = {}
+    for path in map(Path, report_paths):
+        report = json.loads(path.read_text(encoding='utf-8'))
+        if report.get('status') != 'complete' or report.get('provenance', {}).get('eligibility_only'):
+            raise ValueError("Calibration requires complete attack reports, not eligibility surveys.")
+        if not report['coverage']['eligible_frames']:
+            raise ValueError("Calibration needs eligible attacked frames.")
+        if path.parent.name in variants:
+            raise ValueError("Calibration reports must have distinct run names.")
+
+        provenance = report['provenance']
+        identity = json.loads(json.dumps(provenance))
+        identity.pop('environment', None)
+        identity['config']['evaluation'].pop('device', None)
+        policy = identity['config'].setdefault('selection_policy', 'legacy_paired')
+        if policy not in _TARGET_POLICIES:
+            raise ValueError("Unknown patch selection policy in calibration provenance.")
+
+        for key in ('iterations', 'step_size', 'restarts'):
+            identity['config'].pop(key)
+
+        if baseline is None:
+            baseline = identity
+        elif identity != baseline:
+            raise ValueError("Calibration variants differ in source, schedule, geometry, controls, or seeds.")
+
+        frames = []
+        for reference in report['frames']:
+            frame_path = Path(reference['path'])
+            if artifact_sha256(frame_path) != reference['sha256']:
+                raise ValueError("Calibration frame report hash mismatch.")
+
+            frame = json.loads(frame_path.read_text(encoding='utf-8'))
+            if frame.get('selection_policy', 'legacy_paired') != policy:
+                raise ValueError("Calibration frame selection policy differs from provenance.")
+            if frame['sample_token'] != reference['sample_token']:
+                raise ValueError("Calibration frame reference identity mismatch.")
+
+            for arm in frame['arms'].values():
+                if artifact_sha256(Path(arm['artifact_path'])) != arm['artifact_sha256']:
+                    raise ValueError("Calibration patch artifact hash mismatch.")
+                if not all(arm[key] for key in ('rgb_replay_exact', 'prediction_replay_verified', 'outside_mask_exact')):
+                    raise ValueError("Calibration patch failed replay or support verification.")
+
+            frames.append(frame)
+
+        if [frame['sample_token'] for frame in frames] != provenance['sample_tokens']:
+            raise ValueError("Calibration reports differ from their recorded sample schedule.")
+
+        recomputed = json.loads(json.dumps(summarize_patch_records(frames)))
+        if recomputed['coverage'] != report['coverage'] or recomputed['arms'] != report['arms']:
+            raise ValueError("Calibration aggregate metrics differ from their frame reports.")
+        if baseline_frames is None:
+            baseline_frames = frames
+        else:
+            for first, frame in zip(baseline_frames, frames):
+                for key in (
+                    'status', 'target', 'seed', 'warmup_tokens', 'observation_sha256',
+                    'source_image_sha256', 'targets', 'clean_predictions'
+                ):
+                    if first.get(key) != frame.get(key):
+                        raise ValueError(f"Calibration frame differs in `{key}`.")
+
+                for name, arm in frame['arms'].items():
+                    original = first['arms'][name]
+                    if original['placements'] != arm['placements']:
+                        raise ValueError("Calibration patch masks differ between variants.")
+
+                    with np.load(original['artifact_path'], allow_pickle=False) as a:
+                        with np.load(arm['artifact_path'], allow_pickle=False) as b:
+                            if not np.array_equal(a['mask'], b['mask']):
+                                raise ValueError("Calibration patch mask arrays differ.")
+                            if arm['kind'] != 'optimized' and not np.array_equal(a['texture'], b['texture']):
+                                raise ValueError("Calibration control textures differ.")
+
+        gains = {}
+        for name in (name for name in _patch_arms(policy) if not name.endswith(('_random_texture', '_constant_color'))):
+            eligible = [frame for frame in frames if frame['status'] == 'complete']
+            comparisons = [frame['comparisons'][name] for frame in eligible]
+            gains[name] = {
+                'mean_objective_gain': float(np.mean([frame['arms'][name]['objective_gain'] for frame in eligible])),
+                'mean_gain_over_random': float(np.mean([item['optimized_minus_random'] for item in comparisons])),
+                'mean_gain_over_constant': float(np.mean([item['optimized_minus_constant'] for item in comparisons])),
+                'fraction_above_random': float(np.mean([item['optimized_minus_random'] > 1e-6 for item in comparisons])),
+                'fraction_above_constant': float(np.mean([item['optimized_minus_constant'] > 1e-6 for item in comparisons])),
+                'runtime_seconds': sum(frame['arms'][name]['runtime_seconds'] for frame in eligible)
+            }
+
+        variants[path.parent.name] = {
+            'report_path': str(path),
+            'report_sha256': artifact_sha256(path),
+            'optimization': {
+                key: provenance['config'][key] for key in ('iterations', 'step_size', 'restarts')
+            },
+            'coverage': report['coverage'],
+            'arms': report['arms'],
+            'paired_objective_comparisons': gains
+        }
+
+    return {
+        'status': 'complete',
+        'scope': "Paired development strength calibration; eligibility-conditioned samples are not evaluation-corpus metrics.",
+        'paired_inputs_masks_and_controls_verified': True,
+        'provenance': baseline,
+        'variants': variants
+    }

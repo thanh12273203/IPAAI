@@ -26,6 +26,17 @@ from .overfit import (
     select_overfit_samples,
     select_overfit_scene
 )
-from .patch_evaluation import evaluate_patch_scenes, run_patch_diagnostic, summarize_patch_records
+from .patch_calibration import (
+    prepare_patch_calibration,
+    recover_patch_calibration_jobs,
+    run_patch_calibration,
+    verify_patch_calibration_job
+)
+from .patch_evaluation import (
+    evaluate_patch_scenes,
+    run_patch_diagnostic,
+    summarize_patch_calibrations,
+    summarize_patch_records
+)
 from .temporal import TemporalBEVCandidate, TemporalBEVState, temporal_detection_forward
 from .trainer import Trainer

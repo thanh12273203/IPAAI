@@ -118,6 +118,11 @@ class RejectedPatchTarget(TypedDict):
     placements: Dict[str, CameraPlacement]
 
 
+class PatchCandidate(TypedDict):
+    target: PatchTarget
+    placements: Dict[str, CameraPlacement]
+
+
 class PatchPlacement(TypedDict):
     status: str
     mask: Tensor
@@ -126,6 +131,12 @@ class PatchPlacement(TypedDict):
     rejected_candidates: List[RejectedPatchTarget]
     rounding: str
     scale: float
+
+
+class PatchSelection(TypedDict):
+    status: str
+    target: Optional[PatchTarget]
+    arms: Dict[str, PatchPlacement]
 
 
 class LocalizationTargetResult(TargetAssociation):
