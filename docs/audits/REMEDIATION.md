@@ -1,0 +1,529 @@
+# Independent assessment and proposed remediation
+
+## Scope and approval state
+
+Assessment date: **2026-10-22**. Implementation checkout: `main` at
+`ceafc604214871cffb7b873311390770d616710f`.
+
+This document assesses all findings in [AUDIT_REPORT.md](AUDIT_REPORT.md)
+against the current implementation, [AGENTS.md](../../AGENTS.md),
+[TASKS.md](../../TASKS.md), frozen experiment metadata, and the primary sources
+linked below. **Implementation is pending user approval.** No production code,
+configuration, checkpoint, experiment artifact, or running job was changed.
+Commit SHA cells intentionally remain empty; the checkout SHA above identifies
+the assessment baseline, not a remediation commit.
+
+The original audit covered a dirty `debugging` checkout based on
+`f1c8253fd4b6a62423f3914aa293bc313317717f`. Its complete dirty diff was not
+archived. Findings were therefore checked against the current files rather than
+assumed to apply from matching line numbers. Upstream branch URLs below identify
+the source inspected for this assessment; they are not immutable upstream
+snapshots or evidence that the upstream systems were executed.
+
+The principal conclusions are:
+
+- AUD-002 through AUD-005 are confirmed implementation defects with different
+  activation conditions. No evidence establishes that they corrupted the frozen
+  baseline or its reported attack results.
+- AUD-001 is a confirmed limitation of the attack derivative. The decoder's
+  training behavior follows the reference implementation. Its effect on attack
+  strength must be measured before deciding how much regeneration is justified.
+- AUD-006 remains a plausible convention discrepancy. AUD-007 through AUD-011
+  describe intentional choices or reporting limitations; changing them to match
+  a paper would generally change the experiment.
+- AUD-012 and AUD-013 correctly identify limits of the available evidence.
+  Inadequate attack optimization and failed fresh patch replay are **not**
+  established outcomes. Neither finding should be promoted into such a claim.
+- No finding is wholly incorrect as qualified in the audit. Broader readings
+  such as “detector training is broken,” “patches have never been replayed,” or
+  “all existing results are invalid” are unsupported.
+
+## Finding register
+
+Priorities describe execution order and claim restrictions, not new severity
+ratings. **P1:** resolve before the affected scientific claim or training path
+is used. **P2:** scoped infrastructure correction or verification. **P3:**
+documentation or investigation; no immediate numerical change justified.
+All proposed work, including documentation changes outside this file, requires
+approval. Detailed corrections and regression requirements follow the register.
+
+| Finding ID | Assessment | Priority | Proposed correction | Required regression tests | Current status | Commit SHA |
+| --- | --- | --- | --- | --- | --- | --- |
+| AUD-001 | Confirmed attack-derivative limitation; intentional training detach | P1 | Explicit, output-equivalent attack gradient policy; measure strength | Directional derivatives, forward/state equality, real development comparison | Assessed; strength impact unverified; awaiting approval | |
+| AUD-002 | Confirmed conditional checkpoint bug | P1 before restoring early stopping is enabled | Separate coherent latest state from best inference weights | Early-stop checkpoint and next-update equivalence | Reproduced callback behavior; fix awaiting approval | |
+| AUD-003 | Confirmed silent configuration loss | P2; before new configuration-dependent experiments | Reject unsupported options; record effective settings | Invalid-key failures and valid option round trips | Reproduced; fix awaiting approval | |
+| AUD-004 | Confirmed subset identity/loading mismatch | P2 | Resolve nested selection without expanding its population | Direct/subset/nested loading and chronological identity | Confirmed by current serializer/loader; awaiting approval | |
+| AUD-005 | Confirmed generic DDP evaluation duplication | P2 | Count each evaluation sample once with safe synchronization | Two-rank versus single-rank metrics and population | Reproduced sampler behavior; DDP integration pending | |
+| AUD-006 | Plausible but unverified calibration discrepancy; current rule intentional | P3 investigation | Establish coordinate convention before any versioned change | Raster landmarks through the full projection chain | Unverified on actual calibration; awaiting investigation approval | |
+| AUD-007 | Intentional choice following official code rather than paper sum | P3 | Document source conflict; preserve mean | Existing separate-softmax/fixed-mean oracle | Assessed; no numerical fix proposed | |
+| AUD-008 | Intentional architecture and experiment variants | P3 | Clarify historical defaults versus frozen experiment | Contract/configuration and geometry invariants | Assessed; no architecture change proposed | |
+| AUD-009 | Intentional versioned loss; confirmed stale specification wording | P3 | Reconcile wording with metric-center objective | Metric-unit invariance and legacy-version rejection | Assessed; documentation correction awaiting approval | |
+| AUD-010 | Intentional attack-protocol adaptations | P3 | Preserve precise objective/threat-model labels | Objective, association, support, and temporal-state oracles | Assessed; no objective replacement proposed | |
+| AUD-011 | Intentional diagnostic metric protocol; official parity unverified | P3; P1 before official benchmark claims | Retain labels; separately establish official export/evaluation parity | Same-population official filtering/frame comparison | Assessed; numerical parity unmeasured | |
+| AUD-012 | Plausible but unverified attack sufficiency; confirmed evidence gap | P1 before robustness interpretation | Development-only strength study after AUD-001 | Paired schedules/restarts, trajectories, controls and detection outcomes | Calibration limitation confirmed; strength study awaiting approval | |
+| AUD-013 | Fresh patch-corpus replay unverified; existing checks confirmed narrower | P2; required before claiming independent corpus replay | Fresh-process saved-patch inference and metric recomputation | Real replay plus corruption, state/reset and resume cases | Generation-time replay exists; independent patch replay pending | |
+
+## Detailed assessments
+
+### AUD-001 — Decoder reference detachment
+
+**Evidence and interpretation.** In
+[detection_head.py](../../src/models/detection_head.py),
+`DetectionHead.forward` assigns `reference = center.detach()` after each layer.
+Later predictions depend numerically on those centers, including through
+sampling locations, while autograd omits that dependency. Frozen parameters
+do not eliminate this input dependency. The
+[official BEVFormer decoder](https://raw.githubusercontent.com/fundamentalvision/BEVFormer/master/projects/mmdet3d_plugin/bevformer/modules/decoder.py)
+also detaches refined reference points. Reference conformity explains the
+training choice; it does not establish a complete input derivative for attacks.
+
+The current-tree CPU probe reproduced the audit's directional mismatch using
+the actual decoder; see verification evidence below. This establishes truncation
+in the tested multi-layer decoder, not a measured loss of attack strength on the
+frozen six-camera model. The issue is separate from intentionally fixed historical
+BEV, non-differentiable Hungarian assignment, and discrete target/mask selection.
+
+**Proposed correction and files.** Add an explicit attack-only reference-gradient
+policy in `src/models/detection_head.py`, routed through the model/inference and
+attack configuration APIs that actually invoke it. Preserve default training
+detachment, checkpoint tensor structure, weights, and forward values. Record the
+policy in attack configuration, resolved provenance, and resume compatibility;
+inspect `src/models/bevformer.py`, `src/configs/attack_config.py`,
+`src/engine/adversarial_corpus.py`, and patch orchestration when implementing.
+Do not silently reinterpret existing artifacts. Avoid a global monkeypatch or a
+change keyed merely on `model.eval()`, which would also change unrelated callers.
+
+**Required regression tests.** Extend `tests/test_model.py` and
+`tests/test_adversarial.py`: multi-layer directional finite differences with
+nonzero refinement weights, dropout disabled, several directions/step sizes,
+and stable sampling/activation regions; equivalence of all forward outputs;
+unchanged training behavior; unchanged parameters/buffers and no parameter
+gradients. Then validate the actual current-image attack derivative and compare
+both policies on predetermined development samples with equal seeds, budgets,
+history, precision, targets, and masks. Measure runtime/memory too. Treat the
+empirical comparison as an experiment, not a unit test requiring every sample
+to improve. A full-gradient candidate need not win every nonconvex optimization.
+
+### AUD-002 — Early stopping and checkpoint coherence
+
+**Evidence and interpretation.**
+[EarlyStopping.on_epoch_end](../../src/utils/callbacks.py) restores only model
+weights. In [BEVFormerTrainer](../../src/engine/bevformer_trainer.py), callbacks
+run during validation before the subsequent resumable checkpoint saves current
+optimizer, scheduler, scaler, counters, and other state. The current-tree AdamW
+probe reproduced older weights with step-2 optimizer state. This violates the
+project's equivalent-resume requirement and the state requirements described in
+[PyTorch checkpoint guidance](https://docs.pytorch.org/tutorials/beginner/saving_loading_models.html).
+
+The frozen [source contract](../../logs/adversarial/bevformer_r50_epoch16/frozen/source.json)
+has `callbacks: null`. There is no basis to attribute this failure to that run.
+
+**Proposed correction and files.** Coordinate `src/utils/callbacks.py`,
+`src/engine/trainer.py`, and `src/engine/bevformer_trainer.py` so resumable latest
+state is saved coherently before any weights-only restoration for returned
+inference use. Keep the best inference checkpoint distinct. If restoring a best
+training point is offered, restore its entire training state. Define explicit
+resume handling of callback wait/stop state rather than accidentally stopping
+immediately or silently resetting it. Preserve generic trainer compatibility.
+
+**Required regression tests.** Extend `tests/test_trainer.py` with an actual
+early-stop/save/reload lifecycle using nontrivial AdamW moments, scheduler,
+counters, RNG and accumulation state. Compare the next update to a coherent
+reference continuation. Include restoration disabled, normal continuation, and
+distributed callback/stop synchronization; validate AMP scaler state on CUDA
+where available. A callback-only test is insufficient to close this finding.
+
+### AUD-003 — Silently discarded configuration options
+
+**Evidence and interpretation.** Signature filtering in
+[get_config.py](../../src/utils/get_config.py) silently drops unknown optimizer,
+loss, scheduler, callback, and optimizer-wrapper arguments. `build_train_config`
+also discards unknown fields explicitly. The scope is therefore broader than the
+audit's optimizer example. A fresh probe constructed AdamW with
+`weight_decya=0.2` and received effective `weight_decay=0.01`. No such typo has
+been demonstrated in the frozen run.
+
+**Proposed correction and files.** Validate options at their owning schema or
+constructor and report the complete offending configuration path. Do not assume
+that a superficial signature filter correctly handles inherited constructors or
+supported `**kwargs`. Explicitly separate legitimate orchestration metadata,
+such as parameter-group rules, from constructor arguments. Review
+`scripts/train.py` and configuration resolution before making train-field
+validation strict. Persist effective optimizer groups/settings alongside the
+requested configuration. This is a local API/reproducibility defect; papers
+cannot justify silently changing an experiment's requested settings.
+
+**Required regression tests.** In `tests/test_trainer.py`, cover misspelled keys
+for each affected factory and train configuration, supported constructor options,
+YAML list-to-tuple conversion, legitimate wrapper/parameter-group metadata, and
+constructors accepting validated extra options. Check resolved metadata matches
+the constructed objects. Reject invalid settings before expensive startup.
+
+### AUD-004 — Subset checkpoints cannot be loaded faithfully
+
+**Evidence and interpretation.** `_dataset_identity` in
+[bevformer_trainer.py](../../src/engine/bevformer_trainer.py) serializes a subset
+as `{indices, dataset: ...}`. `load_bevformer_inference` in
+[evaluator.py](../../src/engine/evaluator.py) directly indexes
+`contract['val_dataset']['manifest']`. This is a concrete schema mismatch,
+including for nested subsets. The frozen source uses direct `NuScenesDataset`
+identities, so it does not activate this failure.
+
+**Proposed correction and files.** Resolve nested identities and compose indices
+against the saved base population. Validate selected tokens/order and retain
+metadata needed by evaluation, visualizations, and attack loaders. A plain
+`Subset` wrapper may not expose the dataset attributes those consumers need;
+use an appropriate dataset view/helper in `src/utils/data/` if necessary.
+Reject unsupported identities clearly. Preserve scene/gap resets and reject
+invalid chronological order rather than silently sorting or expanding the data.
+
+**Required regression tests.** Extend `tests/test_trainer.py` and
+`tests/test_datasets.py`: real checkpoint serialization/loading for direct,
+subset, and nested-subset identities; exact token/order equality; empty or
+out-of-range selections; gaps, duplicates and reversed order; informative
+rejection where unsupported. Verify consumers see the selected population.
+
+### AUD-005 — Padded generic distributed evaluation
+
+**Evidence and interpretation.** [Trainer](../../src/engine/trainer.py) uses
+`DistributedSampler` for evaluation and reduces all resulting observations.
+[PyTorch's versioned sampler implementation](https://raw.githubusercontent.com/pytorch/pytorch/v2.13.0/torch/utils/data/distributed.py)
+pads nondivisible populations by repeating indices. For three observations and
+two ranks, the reproduced indices were `[0, 2]` and `[1, 0]`; values `[1, 0, 0]`
+average to `0.5` instead of `1/3` under that reduction. BEVFormer overrides this
+evaluation path; this is not evidence of duplicated frozen-baseline validation.
+
+**Proposed correction and files.** Change generic evaluation partitioning and
+aggregation in `src/engine/trainer.py` to include each intended sample once.
+Prefer explicit sample identity and unpadded evaluation, or correctly synchronized
+single-rank evaluation. Do not use `drop_last=True` as a fix. Unequal per-rank
+iteration counts require care: DDP forward buffer broadcasts can deadlock even
+when backward is absent. Synchronize model state and use an appropriate evaluation
+forward path rather than only replacing the sampler. Leave training sampling
+semantics intact.
+
+**Required regression tests.** Add focused two-rank CPU/Gloo tests in
+`tests/test_trainer.py`, comparing losses, metric inputs, sample counts, and
+predictions with single-process evaluation. Include a nondivisible dataset,
+fewer observations than ranks, deliberately unequal sample losses, and a model
+with buffers. Assert termination and exact population equality, not only a
+numerically convenient constant metric.
+
+### AUD-006 — Resize and pixel-center conventions
+
+**Evidence and interpretation.** [transforms.py](../../src/utils/data/transforms.py)
+scales intrinsic rows directly and uses bilinear resizing with
+`align_corners=False`. [projection.py](../../src/utils/geometry/projection.py)
+maps pixels to sampling coordinates using a half-pixel term. Under integer
+pixel-center coordinates, the raster mapping is `s * (u + 0.5) - 0.5`, whereas
+intrinsic scaling gives `s * u`. At half scale, this is a quarter-output-pixel
+difference. The interpolation convention is documented in
+[PyTorch's versioned functional implementation](https://raw.githubusercontent.com/pytorch/pytorch/v2.13.0/torch/nn/functional.py).
+
+The conditional derivation is sound, but the practical nuScenes calibration
+discrepancy has not been measured. Direct scaling is explicitly required by
+AGENTS.md and documented in the preprocessor. Applying a half-pixel correction
+without establishing the complete coordinate convention would be premature.
+
+**Proposed correction and files.** First investigate; no numerical fix yet.
+Use actual resize and projection functions with independent synthetic landmarks
+and coordinate ramps, then inspect calibrated real observations. Include feature
+sampling, not just a matrix identity. If a discrepancy warrants correction,
+version the preprocessing/geometry contract in data configuration and update
+`transforms.py`, `projection.py`, and their consumers consistently. Preserve the
+frozen baseline's original preprocessing; do not apply the change to old results
+as if it were metadata-only.
+
+**Required regression tests.** Extend `tests/test_geometry.py` and
+`tests/test_datasets.py` with identity, downsample, upsample and anisotropic scales,
+interior/boundary landmarks, full camera transforms, and raster-to-feature
+sampling checks. Document the coordinate convention and tolerance explicitly.
+
+### AUD-007 — Temporal aggregation mean versus sum
+
+**Evidence and interpretation.**
+[TemporalSelfAttention](../../src/models/temporal_self_attention.py) requests
+separate source normalization, and
+[deformable_attention.py](../../src/models/deformable_attention.py) averages the
+two source contributions. [BEVFormer Eq. 5](https://arxiv.org/html/2203.17270v2)
+uses a sum; the [official temporal module](https://raw.githubusercontent.com/fundamentalvision/BEVFormer/master/projects/mmdet3d_plugin/bevformer/modules/temporal_self_attention.py)
+uses `output.mean(-1)`. The recorded
+`aligned_history_current_separate_softmax_mean` variant makes the choice explicit.
+
+**Proposed correction and files.** Preserve the implementation. Clarify the
+paper/code distinction in the relevant architecture documentation when approved.
+A sum is a distinct ablation that changes residual-block scaling, not a repair
+to the frozen checkpoint.
+
+**Required regression tests.** Retain the existing
+`test_temporal_source_softmax_is_independent_and_mean_is_fixed` in
+`tests/test_model.py`; its independent two-source oracle is appropriate. Add
+tests only if an approved alternative variant is implemented.
+
+### AUD-008 — Architecture and completed experiment differ from the paper
+
+**Evidence and interpretation.** The frozen source contract specifies ResNet50,
+width 256, six encoder and six decoder layers, 300 queries, BEV `100 x 100`,
+images `450 x 800`, and the official 700/150 scene split. It supersedes older
+R18 and three-encoder-layer/180-20 plans for this experiment. Relevant definitions
+are in [model_config.py](../../src/configs/model_config.py),
+[fpn.py](../../src/models/fpn.py), [bevformer.py](../../src/models/bevformer.py),
+and [projection.py](../../src/utils/geometry/projection.py).
+
+Restricted FPN levels, summed row/column positional embeddings, query count,
+input size, and omitted velocity make this a documented adaptation of the
+[BEVFormer experiment](https://arxiv.org/html/2203.17270v2). Local pillar heights
+are `[-4, -2, 0, 2]`; the
+[reference encoder construction](https://raw.githubusercontent.com/fundamentalvision/BEVFormer/master/projects/mmdet3d_plugin/bevformer/modules/encoder.py)
+with the stated height range gives approximately `[-4.5, -2.1667, 0.1667, 2.5]`.
+These differences do not establish faulty geometry or expected accuracy loss.
+
+**Proposed correction and files.** Clarify historical defaults and the completed
+experiment in the existing AGENTS.md/README sections without a broad rewrite.
+Keep `configs/train_BEVFormer.yaml`, model configuration and checkpoint provenance
+consistent with their actual roles. Do not change architecture, pillar sampling
+or weights to imitate a different published model. Such changes require a new
+model variant and training experiment.
+
+**Required regression tests.** Reuse model/data/checkpoint tests for saved/loaded
+architecture, FPN shapes, pillar positions, selected pretrained identity/hash,
+and scene manifest. Documentation-only clarification does not warrant a new
+test matrix or rerunning training.
+
+### AUD-009 — Metric-center loss versus stale normalized-loss wording
+
+**Evidence and interpretation.** [LossConfig](../../src/configs/loss_config.py)
+requires `metric_centers_v2`. [Hungarian matching](../../src/loss/hungarian_matcher.py)
+and [detection loss](../../src/loss/detection_loss.py) consistently recover metric
+center differences from normalized storage using range extents. Log dimensions
+and sine/cosine yaw retain their declared representations. Historical handoff
+material also identifies this change. The
+[official box utility](https://raw.githubusercontent.com/fundamentalvision/BEVFormer/master/projects/mmdet3d_plugin/core/bbox/util.py)
+retains metric centers despite its `normalize_bbox` name.
+
+**Proposed correction and files.** Edit the older Matching and Loss Contract in
+AGENTS.md to distinguish normalized storage from metric regression/assignment
+units. Preserve version rejection, loss weights and checkpoint compatibility.
+Changing the runtime loss back to normalized-center L1 would undo an intentional
+objective choice and require fresh training.
+
+**Required regression tests.** Retain or extend `tests/test_loss.py` to show
+equal physical center errors give equal contributions under different encoding
+ranges, with matching and training weights independently respected. Keep legacy
+objective rejection in resume tests. Add only missing coverage.
+
+### AUD-010 — Attack objective and threat-model adaptations
+
+**Evidence and interpretation.**
+[objectives.py](../../src/attacks/objectives.py) uses final-layer sigmoid focal
+classification with Hungarian assignment. [localization.py](../../src/attacks/localization.py)
+uses fixed clean associations with separate planar-center and wrap-safe orientation
+objectives, including barrier symmetry. [patch.py](../../src/attacks/patch.py)
+and [temporal.py](../../src/engine/temporal.py) implement the selected support
+and history policies. The [attack paper, Sections 4.1–4.2](https://arxiv.org/html/2301.10766v2)
+describes a classification objective and combined L1 localization/orientation/
+velocity objective; its projected object-centered patch placement motivates
+our geometry. These formulas are not identical to our objectives.
+
+The authors' [PGD implementation](https://raw.githubusercontent.com/Daniel-xsy/BEV-Attack/master/mmdet_adv/projects/mmdet3d_plugin/attacks/attacker/pgd.py)
+accepts a configured loss, and their
+[patch implementation](https://raw.githubusercontent.com/Daniel-xsy/BEV-Attack/master/mmdet_adv/projects/mmdet3d_plugin/attacks/attacker/patch_attack.py)
+uses projected image masks. This does not establish that every upstream run used
+one universal loss, or that independent view textures form a physically consistent
+patch. The local digital, annotation-assisted adaptation is explicitly authorized.
+
+**Proposed correction and files.** Preserve objectives and controls; document
+them precisely in experiment reports and existing adversarial documentation.
+Distinguish all-six-camera optimization, target visibility, per-view texture,
+isolated clean history, burst and continuous histories. Do not import paper
+robustness conclusions as expected results. Any alternative loss or physical
+patch is a separately versioned experiment.
+
+**Required regression tests.** Retain the independent objective/gradient,
+angle-wrap/barrier symmetry, clean association, replacement-query survival,
+RGB/support bounds, and temporal candidate/commit tests in
+`tests/test_adversarial.py`. AUD-001 requires additional gradient tests even
+though these objective-level tests pass.
+
+### AUD-011 — Diagnostic metrics versus official evaluation
+
+**Evidence and interpretation.**
+[NuScenesDetectionMetrics](../../src/utils/metrics.py) applies official matching,
+AP and TP algorithms to prepared ego-frame boxes with class-range filtering.
+The recorded protocol is `prepared_ego_boxes_with_class_range_filter`.
+The [official algorithms](https://raw.githubusercontent.com/nutonomy/nuscenes-devkit/master/python-sdk/nuscenes/eval/detection/algo.py)
+are only part of official evaluation: the
+[official loaders/filtering](https://raw.githubusercontent.com/nutonomy/nuscenes-devkit/master/python-sdk/nuscenes/eval/common/loaders.py)
+also establish ground-truth population, point filtering and bicycle-rack handling.
+Global-frame evaluation and nonzero ego pitch/roll merit explicit parity checks.
+No numerical official-versus-local difference was measured here.
+
+**Proposed correction and files.** Retain truthful local labels and unavailable
+NDS/mAVE/mAAE. For official benchmark claims, add or complete global-coordinate
+export and full evaluator integration through `src/engine/evaluator.py`,
+`src/utils/metrics.py`, and the existing evaluation entry point. Recompute clean
+and attacked comparisons under the same new protocol. Do not fabricate missing
+velocity/attributes to call an NDS complete; learned missing outputs would be
+a separate model/training extension, outside immediate remediation.
+
+**Required regression tests.** Extend `tests/test_metrics.py` with fixed exported
+predictions evaluated on identical samples under official filtering. Include
+zero-point and radar-only labels, bicycle racks, range boundaries, confidence
+selection, and nonzero ego roll/pitch. Report protocol differences rather than
+requiring historical local numbers to equal a changed evaluation population.
+
+### AUD-012 — Calibration does not establish optimization convergence
+
+**Evidence and interpretation.** `_finish_patch_calibration` in
+[patch_calibration.py](../../src/engine/patch_calibration.py) requires an 80-step
+mean gain no worse than 40 steps and positive margins over random/gray controls.
+With matched initialization and best-so-far selection in
+[pgd.py](../../src/attacks/pgd.py), the first condition is largely expected for
+nested trajectories. The control margins remain useful evidence. The generated
+decision already explicitly disclaims convergence; this is not an undisclosed
+claim that the current code proves convergence. Current attack sufficiency
+remains unverified, including for PGD; the calibration rule cited here is the
+patch-specific one.
+
+**Proposed correction and files.** After AUD-001, plan a bounded strength study
+using `src/engine/patch_calibration.py`, `src/engine/patch_evaluation.py`, and
+the existing PGD diagnostic/evaluation path. Predeclare development samples,
+outcomes and stopping criteria before inspecting stronger results. Include
+scenes where current attacks are weak, several step sizes, longer schedules
+(for example 40/80/160/320), independent restarts, and both gradient policies.
+Use a focused gradient-independent diagnostic where affordable; finite
+differences diagnose derivatives but do not prove global attack optimality.
+The exact compute budget must be estimated before a full sweep is scheduled.
+
+Report paired objective trajectories, late improvements, restart wins, target
+disappearance, survivor-only localization and pooled detection metrics separately.
+Keep targets/masks fixed for optimizer comparisons and separate camera-policy
+populations. Freeze the revised protocol before evaluation-corpus generation;
+do not tune on the 120 evaluation scenes. That split is held out from sanitizer
+development, not an untouched detector test set. Keep existing saved attacks as
+evidence of measured degradation, with their original gradient/protocol labels.
+
+**Required regression tests and experimental acceptance.** Reuse deterministic
+candidate-selection and control tests; add result/provenance compatibility checks
+for the new study. The substantive acceptance is real development evidence of
+schedule/restart sensitivity under a predeclared practical tolerance. Report
+remaining uncertainty; finite budgets cannot establish global convergence.
+Do not create a large synthetic parameter matrix as a substitute.
+
+### AUD-013 — Independent patch-corpus replay
+
+**Evidence and interpretation.** `_evaluate_patch_frame` in
+[patch_evaluation.py](../../src/engine/patch_evaluation.py) writes masks/textures,
+reloads the NPZ, checks exact RGB equality, and compares original/replayed logits
+and boxes using the same loaded model and clean temporal state. Decoded results
+are taken from the replayed forward. This is real generation-time replay.
+
+`_verify_scene_report` and `_finish_corpus` in
+[patch_corpus.py](../../src/engine/patch_corpus.py) validate integrity/provenance,
+saved flags, and aggregates; they do not reload the detector and re-infer the
+completed corpus. Fresh patch-corpus inference is therefore unverified.
+This finding must not be generalized to PGD:
+[verify_adversarial_corpus](../../src/engine/adversarial_corpus.py) independently
+loads inference state and replays chronological observations. A saved
+[PGD verification report](../../outputs/adversarial/bevformer_r50_epoch16/pgd-primary-phase10-20261011-evaluation/replay_verification.json)
+exists; it was not rerun as part of this assessment.
+
+**Proposed correction and files.** Add a replay mode to the existing patch corpus
+and CLI surface (`src/engine/patch_corpus.py`, `scripts/evaluate_patch.py`), reusing
+loading, geometry, decoding and metric helpers. Avoid another parallel framework.
+In a fresh process, reload frozen weights and saved masks/textures, reconstruct
+chronological clean history, and infer all required clean/control/attacked arms
+without optimization. Respect the isolated-frame contract: replaying a patched
+frame must not contaminate subsequent clean history. Verify source hashes,
+selection/support, prediction tolerances and both full/eligible pooled metrics.
+Write a distinct verification report identifying exactly what was rerun.
+
+**Required regression tests.** Extend `tests/test_adversarial.py` for corrupted
+texture/mask/checkpoint identity, scene/gap resets, ineligible observations,
+interrupted/resumed verification, and independently initialized temporal state.
+Then run fresh inference over the actual completed patch corpus. Synthetic
+round trips and saved booleans alone do not close the empirical gap. Fix and
+record precision/tolerance policy before comparing outputs across environments.
+
+## Dependencies and proposed execution sequence
+
+1. **Preserve the current experiment; implement only after approval.** Retain
+   checkpoint/data/configuration hashes and original artifacts. TASKS.md records
+   Phase 11 Step 4 in progress, with source hashes pinned in its plan. Use an
+   isolated checkout for approved changes while workers may still import code;
+   do not edit the active plan or bypass resume hash checks. No restart, deletion,
+   retraining or full corpus regeneration is proposed as an automatic consequence
+   of this assessment.
+2. **Address AUD-001 first in the attack workstream.** Establish forward equality
+   and derivative correctness, then a small paired development measurement.
+   Add explicit policy provenance before larger experiments. AUD-003 can be
+   corrected independently and should precede experiments relying on new options;
+   it is not a mathematical prerequisite for the decoder investigation.
+3. **Address AUD-012 using the validated gradient policies.** This is the main
+   scientific dependency: stronger calibration before deciding whether to freeze
+   a revised attack and regenerate evaluation data. Changing gradient policy
+   changes optimization, even when detector predictions for a fixed input are
+   identical. Keep old and new experiments separate.
+4. **Implement AUD-013 independently of attack regeneration.** Freshly replaying
+   existing patches does not require AUD-001 or AUD-012 because replay contains
+   no optimization. It can verify the legacy corpus as saved. A future regenerated
+   corpus must pass its own replay. Independent replay is required before making
+   that reproducibility claim or treating it as the verified sanitizer corpus.
+5. **Fix AUD-002 before any training uses restoring early stopping.** This work
+   is independent of frozen-model attack calibration. Preserve both generic and
+   BEVFormer trainer lifecycle behavior; no frozen-baseline retraining is justified
+   by its disabled callback path.
+6. **Fix AUD-004 and AUD-005 as separate infrastructure changes.** AUD-004 becomes
+   a prerequisite only for workflows actually loading subset checkpoints; it
+   does not block the current direct-dataset replay. AUD-005 does not block the
+   BEVFormer-specific evaluation path. Keep their regression tests focused.
+7. **Resolve documentation conflicts and investigate AUD-006.** AUD-007 through
+   AUD-010 mostly need accurate descriptions, including AUD-009's stale units.
+   Any approved geometry/model/objective change requires explicit versioning and
+   renewed comparisons; it must not be folded into the output-equivalent decoder
+   change. If AUD-006 results in changed calibration, patch placements and clean
+   baselines must be revalidated before affected attack comparisons.
+8. **Gate official benchmark claims on AUD-011.** Local clean/attack comparisons
+   can remain useful with honest labels. Official protocol integration is separate
+   from attack strength and replay; if adopted, score every comparison arm under
+   the same population and protocol. Do not compare a newly official clean score
+   against an old local adversarial score.
+
+Suggested implementation commits should remain cohesive: gradient policy and
+tests; strict configuration; checkpoint lifecycle; fresh patch replay; subset
+loading; generic DDP evaluation; targeted documentation. Experimental strength
+reports are separate artifacts. Execution may follow these independent workstreams
+without making all infrastructure fixes prerequisites for every experiment.
+Update TASKS.md with the approved sequence, not with this assessment's proposal
+as if approval had already been given.
+
+## Verification performed for this assessment
+
+Current code and contracts were inspected directly, including frozen metadata
+showing callbacks disabled and direct train/validation dataset identities.
+Primary-source comparisons were read from the publications and official code
+linked beside the associated claims. No upstream implementation was executed.
+
+A small CPU-only probe used the current repository APIs with CUDA hidden,
+bytecode writes disabled, and the plotting cache redirected to `/tmp`:
+
+| Probe | Newly observed result | Evidence limit |
+| --- | --- | --- |
+| Actual two-layer decoder, seed 29 | Direction 2 autograd `-5.05701e-5`; central differences `3.06964e-4`, `3.07957e-4`, `2.68221e-4` for steps `0.01`, `0.003`, `0.001` | Reproduces truncation using synthetic weights and BEV input; not a six-camera trained-checkpoint attack |
+| Actual EarlyStopping with AdamW | Step-1 weight `0.02562993`; step-2 weight `-0.07439570`; callback restores `0.02562993` while optimizer step remains `2` | Callback/state probe plus checkpoint-order inspection; full trainer resume test still required |
+| Actual optimizer factory | `weight_decya=0.2` silently produces `weight_decay=0.01` | Demonstrates silent filtering; no typo established in frozen run |
+| Actual distributed samplers | Three samples/two ranks yield `[0, 2]` and `[1, 0]` | No distributed process group launched; integration test still required |
+
+Decoder conditions were dimension 8, BEV `3 x 3`, two queries, two decoder layers,
+two decoder heads, FFN dimension 16, dropout zero, evaluation mode and frozen
+parameters. Final regression-layer weights were initialized with normal standard
+deviation `0.25` to avoid the zero-initialized special case. Central differences
+used the same gradient-enabled forward execution mode as autograd. Other tested
+directions also disagreed; the sign reversal above is a concise example. FP32
+cancellation at smaller steps limits numerical precision, not the static
+dependency argument.
+
+No notebooks, full test suite, GPU experiments, training, or corpus replay were
+run. The audit's historical 293-test result is not a new test result for this
+checkout. Proposed regression tests above are acceptance requirements, not
+claims of completed remediation.
