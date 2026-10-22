@@ -16,13 +16,12 @@
 ## Current Position
 
 - Baseline training and the primary classification PGD evaluation are complete.
-- Phase 11 single-frame patch infrastructure exists. A coverage/selection revision
-  has completed Steps 1-2; broader strength confirmation, development attack
-  evaluation, and Phase 12 remain pending.
+- Phase 11 coverage/selection revision Steps 1-3 are complete, including broader
+  development strength confirmation. Step 4 full development localization
+  evaluation is running; Phase 12 remains pending.
 - Phase 12 temporal patches and Phase 13 sanitization have not started.
-- Step 3's verifier is fixed and its two completed jobs have been recovered.
-  The remaining 28 jobs await restored CUDA access: the running kernel has no
-  NVIDIA module. Resume the preserved study using its recovery continuation.
+- Step 3 finished all 30 jobs and its decision is `confirmed`. The final reports
+  and artifacts have been verified. Use the confirmed settings for Step 4.
 
 ## Phase 10: Pixel PGD Follow-Up
 
@@ -91,16 +90,16 @@ hashes, identical historical clean predictions, retained historical populations
 and target identities, placement areas, and table denominators. These are clean
 eligibility measurements, not attack-success or temporal-track measurements.
 
-### Step 3: Broader Development Strength Confirmation - Waiting for CUDA
+### Step 3: Broader Development Strength Confirmation - Complete
 
 - [x] Select a predetermined sample across scenes and geometry conditions using
   clean information only; keep confirmation scenes separate from calibration.
-- [ ] Start from 80 updates, RGB step 4/255, one random start, and scale 0.2.
+- [x] Start from 80 updates, RGB step 4/255, one random start, and scale 0.2.
   Compare 40 versus 80 updates and equal-mask random/gray controls.
-- [ ] Treat scales 0.1, 0.2, 0.3, and 0.4 as separately labeled spatial budgets.
-- [ ] Record objective gains, target survival, survivor errors, and pooled detection
+- [x] Treat scales 0.1, 0.2, 0.3, and 0.4 as separately labeled spatial budgets.
+- [x] Record objective gains, target survival, survivor errors, and pooled detection
   metrics; do not infer robustness from low eligibility or weak optimization.
-- [ ] Synchronize the notebook walkthrough with the newly verified protocol.
+- [x] Synchronize the notebook walkthrough with the newly verified protocol.
 
 Study: `patch-strength-development-20261015` under the corresponding
 `logs/`, `outputs/`, and `data/adversarial/bevformer_r50_epoch16/` roots. The
@@ -112,64 +111,85 @@ across 18 scenes; policy-specific selections can use different targets.
 
 Compare 40/80 updates at scale 0.2. Additional scales 0.1/0.3/0.4 use the first
 two clean-selected observations per stage and policy at 80 updates and remain
-separate spatial-budget checks. The 30 jobs run on GPUs 1 and 2. Completed jobs
+separate spatial-budget checks. All 30 jobs completed on GPUs 1 and 2. Completed jobs
 are verified and reused on restart; interrupted jobs get new preserved attempts.
 Finalization writes per-policy/stage comparisons and `decision.json`, including
 control margins, survival, survivor errors, pooled metrics, and scale-dependent
-target changes. A completed study can require review instead of confirming 80
-updates. Do not mark this step complete until those reports have been reviewed.
+target changes. The final review confirmed 80
+updates under the predetermined mean-gain rule; this does not establish
+optimization convergence or full-corpus robustness.
 
-Review on 2026-10-18: the front and paired calibration jobs at scale 0.2 with
-40 updates each finished all eight scheduled observations, then failed in
-the job verifier. Recomputed `AP_by_distance` keys are floats, while JSON-loaded
-keys are strings. After JSON normalization, both reports' coverage and aggregate
-metrics agree exactly. All 216 saved arm artifacts retain their recorded hashes
-and passing RGB/prediction replay and outside-mask checks. There is no final
-decision, 80-update comparison, confirmation result, or additional-scale result.
+Final decision: `outputs/.../decision.json`, status `confirmed`. All 24 checks
+passed across calibration and confirmation: mean objective gains at 80 updates
+were no lower than at 40 and exceeded both equal-mask controls. Retain 80 updates,
+RGB step 4/255, one random start, and scale 0.2. The 0.1/0.3/0.4 spatial budgets
+remain separate checks; one scale-0.1 front observation selected a different target.
 
-Recovery status:
+Post-run verification checked all 30 job reports, 108 frame-setting reports,
+1,296 saved arm-artifact hashes and recorded replay/support checks, exact pooled
+metrics, and the six comparison-report hashes. No fresh GPU replay was run during
+this review. Of 432 optimized trials, 422 improved their objective and 10 were
+ineffective; all scheduled trials remain in the reports alongside 864 controls.
+Pooled detection metrics and survivor errors require separate interpretation:
+passing the surrogate-gain rule does not mean every attack reduces mAP.
 
-- [x] Normalize recomputed metrics consistently with serialized reports; verify
-  successful recovery, rejection of corrupted metrics/settings, and CUDA
-  preflight behavior. All 61 adversarial tests pass.
-- [x] Revalidate and adopt the two completed attempts without regeneration.
-  Preserve their previous failure metadata and all existing report/artifact files.
-- [x] Record the code change in `logs/.../plan-recovery-20261018.json`, linked by
-  hash to the unchanged original plan. Retain the original source snapshot under
-  `logs/.../recovery/`; all samples, attack settings, and decision rules are fixed.
-- [ ] Restore GPU driver access, resume the remaining 28 jobs, then review the
-  final comparisons and decision.
-
-Recovery evidence: `outputs/.../recovery_verification.json`. Verification checked
-16 frame reports, 216 artifact hashes, clean-survey identity, recorded replay
-checks, and exact pooled metrics; no fresh model replay was performed. Host
-preflight reports zero CUDA devices, no `/dev/nvidia*` nodes, and no NVIDIA module
-for kernel `7.0.0-38-generic`, although four GPUs are visible on the PCI bus.
-No remaining attacks started; the original coordinator failure log is preserved.
-
-The notebook now uses revised selection APIs and reads the new study decision.
-It keeps the preset provisional until confirmation passes; no cells were run.
-
-After the administrator restores GPU driver access and CUDA is available, resume
-with the continuation below. The two recovered jobs will be verified and reused:
-
-```bash
-PYTHONPATH=. venv/bin/python scripts/calibrate_patch.py \
-  --plan-path logs/adversarial/bevformer_r50_epoch16/patch-strength-development-20261015/plan-recovery-20261018.json \
-  --devices cuda:1 cuda:2
-```
+The JSON-key verifier failure was repaired and the two original completed jobs
+were reused. The continuation preserves the original samples and attack settings:
+`logs/.../plan-recovery-20261018.json`. Recovery and resume provenance remain in
+`outputs/.../recovery_verification.json`, `logs/.../recovery/`, and
+`logs/.../resume-environment-20261020.json`. The resumed study took about 3 hours
+6 minutes, including finalization. The notebook describes the confirmed preset
+and validates it against the saved decision; no cells were run.
 
 Previous calibration is historical evidence under the legacy paired policy:
 `outputs/adversarial/bevformer_r50_epoch16/patch-calibration-development-20261014/decision.json`.
 
-### Step 4: Full Development Localization Evaluation - Pending
+### Step 4: Full Development Localization Evaluation - Running
 
-- [ ] Add scene-level resume and measure runtime/storage before scaling up.
-- [ ] Schedule all 1,205 development frames for planar-center and orientation
+- [x] Add scene-level resume and measure runtime/storage before scaling up.
+- [x] Schedule all 1,205 development frames for planar-center and orientation
   experiments, with separately labeled front, all-camera, and paired conditions.
 - [ ] Report whole-schedule and eligible-population metrics with matching clean
   baselines, explicit failures/disappearances, and independent denominators.
 - [ ] Verify saved RGB, predictions, and aggregate replay before marking complete.
+
+Run: `patch-localization-development-20261021` under the corresponding `logs/`,
+`outputs/`, and `data/adversarial/bevformer_r50_epoch16/` roots. The frozen
+`logs/.../plan.json` references the confirmed Step 3 decision, clean survey,
+checkpoint identity, code fingerprints, and all 90 scene-policy jobs. Each policy
+scores all 1,205 frames with isolated clean history; ineligible frames stay clean.
+The expected eligible populations are 931 front, 1,147 all-camera, and 469 paired.
+These imply 6,032 optimized localization trials plus 12,064 equal-mask controls.
+
+Scene-level resume verifies completed reports, artifact hashes, clean-survey
+identity, target placements, sample-derived seeds, replay flags, and recomputed
+metrics before reuse. Interrupted attempts are preserved and restarted from frame
+zero. A coordinator lock prevents concurrent resumes; any worker failure stops
+the remaining workers. CPU integration checks exercise interruption, reuse,
+corruption rejection, localization-only arms, and both metric denominators.
+
+The implemented finalizer will write separate `front-metrics.json`,
+`all_cameras-metrics.json`, and `paired-metrics.json` reports plus a `metrics.json`
+index. Each policy report contains whole-schedule and eligible-population metrics
+with its own clean baseline, survivor errors, and explicit disappearances. The
+reporting implementation is tested; final real-data reports remain pending.
+Saved RGB/prediction replay is checked during generation, followed by artifact
+verification and aggregate recomputation during scene and corpus finalization.
+
+Measured calibration timings give a full-run estimate of about 65 hours on two
+GPUs, including a 30% runtime margin, with about 26 GiB of artifacts/reports using
+a 2x storage margin. Scene startup and clean passes are included; failed attempts
+and cluster contention can increase these estimates. The study runs in tmux
+session `patch-development` on GPUs 1 and 2. Monitor `logs/.../status.json`,
+`jobs/`, and worker logs; do not start a second coordinator while it is active.
+
+Resume after an interruption with:
+
+```bash
+PYTHONPATH=. venv/bin/python scripts/evaluate_patch.py \
+  --plan-path logs/adversarial/bevformer_r50_epoch16/patch-localization-development-20261021/plan.json \
+  --devices cuda:1 cuda:2
+```
 
 ## Phase 12: Temporal Patches and Frozen Evaluation Corpus - Pending
 
@@ -196,8 +216,6 @@ Previous calibration is historical evidence under the legacy paired policy:
 
 ## Next Action
 
-Restore GPU driver access, resume Step 3 with its recovery continuation, and
-finish the remaining strength comparisons. Review the decision and notebook
-settings before Step 4: resumable full development localization evaluation with
-runtime/storage sizing. Do not launch Step 4 or Phase 12 while Step 3 remains
-unverified.
+Monitor Phase 11 Step 4 in tmux session `patch-development`. Review all three
+policy reports and their verification results when generation finishes; only then
+mark the step complete. Phase 12 temporal attacks follow Step 4 and have not started.

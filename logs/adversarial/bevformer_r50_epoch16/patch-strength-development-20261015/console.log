@@ -30,3 +30,5 @@ Traceback (most recent call last):
   File "/home/thanh/IPAAI/src/engine/patch_calibration.py", line 481, in run_patch_calibration
     raise RuntimeError("A calibration worker failed; inspect worker logs and resume the frozen plan.")
 RuntimeError: A calibration worker failed; inspect worker logs and resume the frozen plan.
+Frozen calibration plan: logs/adversarial/bevformer_r50_epoch16/patch-strength-development-20261015/plan-recovery-20261018.json
+Patch strength results: outputs/adversarial/bevformer_r50_epoch16/patch-strength-development-20261015/decision.json

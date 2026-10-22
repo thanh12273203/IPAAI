@@ -32,6 +32,7 @@ from .patch_calibration import (
     run_patch_calibration,
     verify_patch_calibration_job
 )
+from .patch_corpus import prepare_patch_corpus, run_patch_corpus
 from .patch_evaluation import (
     evaluate_patch_scenes,
     run_patch_diagnostic,

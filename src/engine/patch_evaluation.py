@@ -56,7 +56,8 @@ def _evaluate_patch_frame(
     report: Dict[str, Any],
     report_path: Path,
     loss_config: LossConfig,
-    eligibility_only: bool = False
+    eligibility_only: bool = False,
+    objectives: Sequence[str] = ('classification', 'planar_center', 'orientation')
 ) -> Dict[str, Any]:
     model = inference.model
     device = batch['images'].device
@@ -161,7 +162,7 @@ def _evaluate_patch_frame(
 
     versions = {name: value._version for name, value in model.state_dict(keep_vars=True).items()}
     previous = None if state.bev is None else state.bev.clone()
-    for objective_name in ('classification', 'planar_center', 'orientation'):
+    for objective_name in objectives:
         criterion = build_patch_objective(
             config=replace(placement_config, objective=objective_name),
             placement=next(iter(placements.values())),
@@ -443,7 +444,10 @@ _TARGET_POLICIES = {
 }
 
 
-def _patch_arms(policy: str) -> Sequence[str]:
+def _patch_arms(
+    policy: str,
+    objectives: Sequence[str] = ('classification', 'planar_center', 'orientation')
+) -> Sequence[str]:
     cameras = {
         'front': ('front',),
         'all_cameras': ('all_cameras',),
@@ -452,7 +456,7 @@ def _patch_arms(policy: str) -> Sequence[str]:
     }[policy]
     return tuple(
         f'{objective}_{camera}{suffix}'
-        for objective in ('classification', 'planar_center', 'orientation')
+        for objective in objectives
         for camera in cameras
         for suffix in ('', '_random_texture', '_constant_color')
     )
@@ -490,8 +494,17 @@ def summarize_patch_records(records: Sequence[Dict[str, Any]]) -> Dict[str, Any]
     if len(policies) != 1 or not policies.issubset(_TARGET_POLICIES):
         raise ValueError("Patch summaries require one recognized selection policy.")
 
+    objective_sets = {
+        tuple(record.get('objectives', ('classification', 'planar_center', 'orientation')))
+        for record in records
+    }
+    if len(objective_sets) != 1:
+        raise ValueError("Patch summaries require identical objective schedules.")
+
+    objectives = objective_sets.pop()
+    _validate_patch_objectives(objectives)
     policy = policies.pop()
-    arms = _patch_arms(policy)
+    arms = _patch_arms(policy, objectives)
     ineligible = _ineligible_statuses(policy)
     metrics = {name: NuScenesDetectionMetrics() for name in ('clean', *arms)}
     localization = {name: [] for name in metrics}
@@ -698,10 +711,20 @@ def _summarize_patch_coverage(records: Sequence[Dict[str, Any]], output: Path) -
     }
 
 
+def _validate_patch_objectives(objectives: Sequence[str]) -> None:
+    if (
+        not objectives
+        or len(set(objectives)) != len(objectives)
+        or set(objectives) - {'classification', 'planar_center', 'orientation'}
+    ):
+        raise ValueError("Specify distinct supported patch objectives.")
+
+
 def evaluate_patch_scenes(
     config: PatchDiagnosticConfig,
     run_name: str,
-    eligibility_only: bool = False
+    eligibility_only: bool = False,
+    objectives: Sequence[str] = ('classification', 'planar_center', 'orientation')
 ) -> Path:
     """
     Pool policy-specific patch metrics across scheduled development scenes.
@@ -718,6 +741,9 @@ def evaluate_patch_scenes(
         Survey the same clean target/mask policy without optimizing or saving
         patches. Also compare all four selection policies using the same clean
         predictions and write frame, candidate, stratum, and selected-area CSVs.
+    objectives : Sequence[str]
+        Explicit attack objectives; defaults preserve the three-objective
+        diagnostic protocol. Localization corpora select center and orientation.
 
     Returns
     -------
@@ -737,6 +763,7 @@ def evaluate_patch_scenes(
     Existing runs are rejected; incomplete runs never receive final metrics.
     This is prepared-box evaluation, not official full-validation nuScenes NDS.
     """
+    _validate_patch_objectives(objectives)
     if not run_name or Path(run_name).name != run_name or run_name in ('.', '..'):
         raise ValueError("Patch run name must be one directory name.")
     if not config.scenes:
@@ -799,6 +826,9 @@ def evaluate_patch_scenes(
         'complete_scenes': config.frame_indices is None and config.scene_frame_indices is None,
         'eligibility_only': eligibility_only
     }
+    if tuple(objectives) != ('classification', 'planar_center', 'orientation'):
+        provenance['objectives'] = list(objectives)
+
     for path in roots:
         path.mkdir(parents=True, exist_ok=False)
 
@@ -838,6 +868,9 @@ def evaluate_patch_scenes(
                         'comparisons': {},
                         'arms': {}
                     }
+                    if tuple(objectives) != ('classification', 'planar_center', 'orientation'):
+                        report['objectives'] = list(objectives)
+
                     mapping = {row['token']: row['instance_token'] for row in dataset.annotations[token]}
                     _evaluate_patch_frame(
                         config=frame_config,
@@ -850,7 +883,8 @@ def evaluate_patch_scenes(
                         report=report,
                         report_path=report_path,
                         loss_config=LossConfig(**source['contract']['loss']),
-                        eligibility_only=eligibility_only
+                        eligibility_only=eligibility_only,
+                        objectives=objectives
                     )
                     records.append(report)
                     references.append({'path': str(report_path), 'sha256': artifact_sha256(report_path), 'sample_token': token})

@@ -3,7 +3,7 @@ import json
 import random
 from dataclasses import asdict
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Tuple
+from typing import Any, Callable, Dict, List, Sequence, Tuple
 from unittest.mock import patch
 
 import pytest
@@ -1814,6 +1814,115 @@ def test_patch_diagnostic_compares_and_replays_equal_mask_controls(
         summarize_patch_records([first, incompatible])
     with pytest.raises(ValueError, match='source, schedule'):
         summarize_patch_calibrations([policy_reports['front'], policy_reports['all_cameras']])
+
+    # Exercise the real corpus scheduler on tiny CPU scenes, including recovery
+    # after interruption, artifact rejection, and both metric denominators.
+    from queue import Queue
+
+    from src.engine import prepare_patch_corpus, run_patch_corpus
+
+    calibration_path = tmp_path / 'corpus-calibration-plan.json'
+    calibration_path.write_text(json.dumps({
+        'base_config': asdict(multi),
+        'source_sha256': artifact_sha256(frozen),
+        'partition_sha256': artifact_sha256(manifest)
+    }))
+    decision_path = tmp_path / 'corpus-decision.json'
+    decision_path.write_text(json.dumps({
+        'status': 'confirmed',
+        'strength_checks': {'fixture': {'passed': True}},
+        'checkpoint_sha256': source['checkpoint_sha256'],
+        'selected_scale': multi.scale,
+        'selected_optimization': {
+            'iterations': multi.iterations, 'step_size': multi.step_size, 'restarts': multi.restarts
+        },
+        'plan': {'path': str(calibration_path), 'sha256': artifact_sha256(calibration_path)},
+        'reports': {
+            f'calibration-{policy}-s20-i80': {'path': str(path), 'sha256': artifact_sha256(path)}
+            for policy, path in policy_reports.items()
+        }
+    }))
+    monkeypatch.setattr('src.engine.patch_corpus.load_adversarial_experiment', lambda *args: (source, partition))
+    corpus_plan_path = prepare_patch_corpus(multi, decision_path, survey_path, 'corpus')
+    corpus_plan = json.loads(corpus_plan_path.read_text())
+    assert len(corpus_plan['jobs']) == 6
+    assert corpus_plan['unique_frames'] == 6
+    assert sum(job['expected_eligible'] for job in corpus_plan['jobs']) == 15
+    with pytest.raises(ValueError, match='optimization differs'):
+        prepare_patch_corpus(replace(multi, iterations=7), decision_path, survey_path, 'invalid-preset')
+
+    class InlineQueue(Queue):
+        def cancel_join_thread(self) -> None:
+            pass
+
+        def close(self) -> None:
+            pass
+
+    class InlineProcess:
+        pid = 12345
+        exitcode = None
+
+        def __init__(self, target: Callable, args: Tuple) -> None:
+            self.target, self.args = target, args
+
+        def start(self) -> None:
+            self.target(*self.args)
+            self.exitcode = 0
+
+        def is_alive(self) -> bool:
+            return False
+
+        def join(self) -> None:
+            pass
+
+    def cpu_scene(config: PatchDiagnosticConfig, run_name: str, objectives: Sequence[str]) -> Path:
+        return evaluate_patch_scenes(
+            config=replace(config, evaluation=replace(config.evaluation, device='cpu')),
+            run_name=run_name,
+            objectives=objectives
+        )
+
+    context = SimpleNamespace(Queue=InlineQueue, Process=InlineProcess)
+    with (
+        patch('torch.cuda.is_available', return_value=True),
+        patch('torch.cuda.device_count', return_value=1),
+        patch('src.engine.patch_corpus.multiprocessing.get_context', return_value=context)
+    ):
+        with patch('src.engine.patch_corpus.evaluate_patch_scenes', side_effect=RuntimeError("Interrupted fixture")):
+            with pytest.raises(RuntimeError, match='Interrupted fixture'):
+                run_patch_corpus(corpus_plan_path, ['cuda:0'])
+
+        states = Path(corpus_plan['roots']['logs']) / 'jobs'
+        failed_path = next(states.glob('*.json'))
+        assert json.loads(failed_path.read_text())['attempt'] == 1
+        with patch('src.engine.patch_corpus.evaluate_patch_scenes', side_effect=cpu_scene):
+            corpus_result = run_patch_corpus(corpus_plan_path, ['cuda:0'])
+
+        recovered = json.loads(failed_path.read_text())
+        assert recovered['attempt'] == 2 and recovered['previous_status']['status'] == 'failed'
+        result = json.loads(corpus_result.read_text())
+        for policy, reference in result['policies'].items():
+            summary = json.loads(Path(reference['path']).read_text())
+            assert summary['denominators'] == {'scheduled_frames': 6, 'eligible_frames': 5}
+            expected_count = 13 if policy == 'paired' else 7
+            for population, count in (('whole_schedule', 6), ('eligible_population', 5)):
+                assert len(summary[population]['arms']) == expected_count
+                assert all(arm['detection']['num_samples'] == count for arm in summary[population]['arms'].values())
+                assert not any(name.startswith('classification') for name in summary[population]['arms'])
+
+        # Recover a final report whose status write was interrupted without rerunning.
+        recovered['status'] = 'failed'
+        failed_path.write_text(json.dumps(recovered))
+        with patch('src.engine.patch_corpus.evaluate_patch_scenes', side_effect=AssertionError("Must reuse scenes")):
+            assert run_patch_corpus(corpus_plan_path, ['cuda:0']) == corpus_result
+
+        assert json.loads(failed_path.read_text())['attempt'] == 2
+        report = json.loads(Path(recovered['report']['path']).read_text())
+        frame = json.loads(Path(report['frames'][0]['path']).read_text())
+        artifact = Path(next(iter(frame['arms'].values()))['artifact_path'])
+        artifact.write_bytes(artifact.read_bytes() + b'changed')
+        with pytest.raises(ValueError, match='artifact hash mismatch'):
+            run_patch_corpus(corpus_plan_path, ['cuda:0'])
 
     longer_front = evaluate_patch_scenes(replace(multi, selection_policy='front', iterations=2), 'front-longer')
     front_comparison = summarize_patch_calibrations([policy_reports['front'], longer_front])
