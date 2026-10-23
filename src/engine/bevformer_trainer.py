@@ -578,6 +578,10 @@ class BEVFormerTrainer(Trainer):
             return self._train_impl()
 
     def _train_impl(self) -> Tuple[Dict[str, Any], nn.Module]:
+        self._check_resumable_state()
+        if any(getattr(callback, 'should_stop', False) for callback in self.callbacks):
+            return self.history, self.model
+
         self.write_run_metadata()
         if self._limit_reached():
             return self.history, self.model
@@ -727,6 +731,7 @@ class BEVFormerTrainer(Trainer):
         epoch_state : Dict[str, Any], optional
             If supplied, must equal the named internal accumulated loss totals.
         """
+        self._check_resumable_state()
         expected = {
             'epoch': (epoch, self._epoch),
             'global_step': (global_step, self.optimizer_step),
@@ -850,3 +855,4 @@ class BEVFormerTrainer(Trainer):
         self._resumed = True
         self._metadata_written = False
         self.write_run_metadata()
+        self._weights_only_restored = False

@@ -250,6 +250,7 @@ class Trainer:
             self.pin_memory = pin_memory if pin_memory is not None else False
 
         self.callbacks = self.callbacks if self.callbacks is not None else []
+        self._weights_only_restored = False
         self._validate_eval_config()
         self._validate_scheduler_interval()
         self._validate_best_model_config()
@@ -430,6 +431,18 @@ class Trainer:
         self.checkpoint_path = os.path.join(self.checkpoints_dir, f"{self.run_name}.pt") if self.save_ckpt else None
         self.logging_path = os.path.join(self.loggings_dir, f"{self.run_name}.csv")
 
+    def _restore_inference_weights(self, weights: Dict[str, Tensor]) -> None:
+        # Mark before loading so a failed partial restoration cannot be saved.
+        self._weights_only_restored = True
+        self.model.load_state_dict(weights)
+
+    def _check_resumable_state(self) -> None:
+        if self._weights_only_restored:
+            raise RuntimeError(
+                "Best weights were restored for inference only. Load a coherent "
+                "training checkpoint before training or saving resumable state."
+            )
+
     def save_checkpoint(
         self,
         epoch: int,
@@ -451,6 +464,7 @@ class Trainer:
         epoch_state : Dict[str, float], optional
             Optional accumulated epoch metrics stored for continuation.
         """
+        self._check_resumable_state()
         model_state = self.model_module.state_dict()
         if self.checkpoint_path and self.rank == 0:
             checkpoint = {
@@ -523,6 +537,8 @@ class Trainer:
             self._resume_global_step = int(self.start_epoch * len(self.train_loader))
             self._resume_batch_offset = 0
             self._resume_epoch_state = None
+
+        self._weights_only_restored = False
 
     def load_best_model(self, best_model_path: str) -> None:
         """
@@ -761,6 +777,10 @@ class Trainer:
             return self._train_impl()
 
     def _train_impl(self) -> Tuple[Dict[str, List[float]], nn.Module]:
+        self._check_resumable_state()
+        if any(getattr(callback, 'should_stop', False) for callback in self.callbacks):
+            return self.history, self.model
+
         epoch = self.start_epoch
         global_bar = None
         try:

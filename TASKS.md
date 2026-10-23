@@ -18,7 +18,7 @@
 - Baseline training and the primary classification PGD evaluation are complete.
 - Phase 11 coverage/selection revision Steps 1-3 are complete, including broader
   development strength confirmation. Step 4 full development localization
-  evaluation is running; Phase 12 remains pending.
+  evaluation is interrupted after a recorded worker failure; Phase 12 remains pending.
 - Phase 12 temporal patches and Phase 13 sanitization have not started.
 - Step 3 finished all 30 jobs and its decision is `confirmed`. The final reports
   and artifacts have been verified. Use the confirmed settings for Step 4.
@@ -144,7 +144,7 @@ and validates it against the saved decision; no cells were run.
 Previous calibration is historical evidence under the legacy paired policy:
 `outputs/adversarial/bevformer_r50_epoch16/patch-calibration-development-20261014/decision.json`.
 
-### Step 4: Full Development Localization Evaluation - Running
+### Step 4: Full Development Localization Evaluation - Interrupted
 
 - [x] Add scene-level resume and measure runtime/storage before scaling up.
 - [x] Schedule all 1,205 development frames for planar-center and orientation
@@ -183,7 +183,12 @@ and cluster contention can increase these estimates. The study runs in tmux
 session `patch-development` on GPUs 1 and 2. Monitor `logs/.../status.json`,
 `jobs/`, and worker logs; do not start a second coordinator while it is active.
 
-Resume after an interruption with:
+The coordinator recorded a worker failure and is no longer active as checked on
+2026-10-23. Failure diagnosis and restart remain pending. The audit corrections
+change pinned source files: run any legacy resume from the original `e0a5481`
+source snapshot with the same data and artifact paths; do not bypass hash checks.
+
+Resume from that original source checkout with:
 
 ```bash
 PYTHONPATH=. venv/bin/python scripts/evaluate_patch.py \
@@ -214,8 +219,29 @@ PYTHONPATH=. venv/bin/python scripts/evaluate_patch.py \
 4. Evaluate adaptive attacks on the defended pipeline before claiming adaptive
    white-box robustness.
 
+## Audit Remediation: AUD-001 and AUD-002 - Implemented, Awaiting Review
+
+- Restored the explicit `full` decoder gradient policy for PGD and patch attacks
+  from `/tmp/ipaai-aud001` into the main checkout after an accidental discard.
+  Default training and
+  historical attack configurations preserve decoder reference detachment.
+- Regression checks cover finite-difference derivatives, identical forward
+  values, six-camera input gradients, fixed temporal history, provenance,
+  incompatible-policy rejection, and training compatibility. Details and test
+  results are in `docs/audits/REMEDIATION.md`.
+- Corrected AUD-002 by restoring best inference weights only at training end,
+  after the coherent latest checkpoint is saved. Further training or resumable
+  saves require reloading coherent state. Terminal BEVFormer callback state is
+  preserved; continuing deliberately requires explicitly resetting its stop/wait
+  fields after loading. CPU and two-rank Gloo regressions verify the lifecycle.
+- Changes remain unstaged and uncommitted. No existing attacks were regenerated.
+  Frozen-checkpoint attack-strength and GPU resource measurements remain pending;
+  the remaining audit findings are not implemented.
+
 ## Next Action
 
-Monitor Phase 11 Step 4 in tmux session `patch-development`. Review all three
-policy reports and their verification results when generation finishes; only then
-mark the step complete. Phase 12 temporal attacks follow Step 4 and have not started.
+Review the restored AUD-001 and new AUD-002 changes before committing. Separately,
+diagnose the Phase 11 Step 4 worker failure before resuming its frozen plan from
+the original source snapshot. Review all three policy reports and verification
+results after generation finishes before marking the step complete. Phase 12
+temporal attacks follow Step 4 and have not started.

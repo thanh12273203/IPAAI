@@ -113,6 +113,9 @@ def prepare_patch_corpus(
             raise ValueError("Patch evidence uses a different source or scene partition.")
 
     settings = asdict(config)
+    if config.decoder_gradient_policy != calibration['base_config'].get('decoder_gradient_policy', 'detached'):
+        raise ValueError("Patch decoder gradient policy differs from calibration.")
+
     for key in ('scale', 'match_distance', 'near_depth', 'random_start', 'seed', 'constant_color'):
         if json.loads(json.dumps(settings[key])) != calibration['base_config'][key]:
             raise ValueError(f"Patch settings differ from calibration in `{key}`.")

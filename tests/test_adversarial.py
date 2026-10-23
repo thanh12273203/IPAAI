@@ -640,6 +640,7 @@ def test_corpus_temporal_protocols_and_independent_replay(corpus_setup: Tuple, p
         legacy = json.loads(manifest_path.read_text())
         legacy['provenance']['config']['attack'].pop('objective')
         legacy['provenance']['config']['attack'].pop('localization_match_distance')
+        legacy['provenance']['config']['attack'].pop('decoder_gradient_policy')
         manifest_path.write_text(json.dumps(legacy))
 
     verified = verify_adversarial_corpus(config, protocol)
@@ -678,6 +679,50 @@ def test_corpus_temporal_protocols_and_independent_replay(corpus_setup: Tuple, p
     delta.write_bytes(b'corrupt')
     with pytest.raises(ValueError, match='artifact hash'):
         replay[0]
+
+
+def test_pgd_gradient_policy_is_applied_recorded_and_resume_checked(
+    corpus_setup: Tuple,
+    monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from dataclasses import replace
+
+    from src.configs import PGDSweepConfig
+    from src.engine import generate_adversarial_corpus, run_pgd_sweep, verify_adversarial_corpus
+
+    config, _, _ = corpus_setup
+    full = replace(config, attack=replace(config.attack, decoder_gradient_policy='full'))
+    observed = []
+    original = _TemporalProbe.forward
+
+    def forward(self: _TemporalProbe, **kwargs: Any) -> Tuple[Dict[str, Tensor], Tensor]:
+        if kwargs['images'].requires_grad:
+            observed.append(kwargs['detach_decoder_references'])
+
+        return original(self, **kwargs)
+
+    monkeypatch.setattr(_TemporalProbe, 'forward', forward)
+    report = generate_adversarial_corpus(full, 'full-gradient')
+    assert observed and not any(observed)
+    assert json.loads(report.read_text())['provenance']['config']['attack']['decoder_gradient_policy'] == 'full'
+    assert json.loads(verify_adversarial_corpus(full, 'full-gradient').read_text())['metrics_match_exactly']
+    with pytest.raises(ValueError, match='changed'):
+        generate_adversarial_corpus(config, 'full-gradient', resume=True)
+
+    with pytest.raises(ValueError, match='configuration differs'):
+        verify_adversarial_corpus(config, 'full-gradient')
+
+    observed.clear()
+    sweep = PGDSweepConfig(
+        evaluation=config.evaluation,
+        variants={'full': full.attack},
+        scenes=('a',),
+        frame_indices=(1,),
+        artifact_dir=config.artifact_dir
+    )
+    path = run_pgd_sweep(sweep, 'full-sweep')
+    assert observed and not any(observed)
+    assert json.loads(path.read_text())['provenance']['config']['variants']['full']['decoder_gradient_policy'] == 'full'
 
 
 def test_corpus_resume_regenerates_only_interrupted_scene(corpus_setup: Tuple) -> None:
@@ -1340,13 +1385,21 @@ def test_patch_diagnostic_config_is_development_only_and_strict(tmp_path: Path) 
 
     import yaml
 
-    from src.configs import PatchDiagnosticConfig
+    from src.configs import PatchDiagnosticConfig, PGDConfig
 
     path = Path('configs/adversarial/patch.yaml')
     config = PatchDiagnosticConfig.load(path)
     assert config.evaluation.subset == 'development'
     assert config.constant_color == (0.5, 0.5, 0.5)
     assert config.selection_policy == 'front'
+    assert config.decoder_gradient_policy == PGDConfig().decoder_gradient_policy == 'detached'
+    assert PGDConfig(**asdict(PGDConfig(decoder_gradient_policy='full'))).decoder_gradient_policy == 'full'
+    with pytest.raises(ValueError, match='decoder_gradient_policy'):
+        PGDConfig(decoder_gradient_policy='typo')
+
+    with pytest.raises(ValueError, match='decoder_gradient_policy'):
+        replace(config, decoder_gradient_policy='typo')
+
     with pytest.raises(ValueError, match='selection policy'):
         replace(config, selection_policy='strongest_target')
 
@@ -1367,9 +1420,11 @@ def test_patch_diagnostic_config_is_development_only_and_strict(tmp_path: Path) 
         PatchDiagnosticConfig.load(invalid)
 
     payload['optimization'].pop('epsilon')
+    payload['optimization']['decoder_gradient_policy'] = 'full'
     payload['schedule'] = {'scenes': ['scene-a', 'scene-b'], 'frame_indices': [0, 30]}
     invalid.write_text(yaml.safe_dump(payload))
     scheduled = PatchDiagnosticConfig.load(invalid)
+    assert scheduled.decoder_gradient_policy == 'full'
     assert scheduled.scenes == ('scene-a', 'scene-b')
     assert scheduled.frame_indices == (0, 30)
     with pytest.raises(ValueError, match='increasing'):
@@ -1556,6 +1611,13 @@ def test_patch_diagnostic_compares_and_replays_equal_mask_controls(
 
     dataset = _CorpusDataset(factory, tmp_path)
     model = _TemporalProbe().eval()
+    gradient_policies = []
+
+    def capture(module: torch.nn.Module, args: Tuple, kwargs: Dict) -> None:
+        if kwargs['images'].requires_grad:
+            gradient_policies.append(kwargs['detach_decoder_references'])
+
+    model.register_forward_pre_hook(capture, with_kwargs=True)
 
     def decode(output: Dict[str, Tensor]) -> List[Dict[str, Tensor]]:
         return [{
@@ -1590,11 +1652,14 @@ def test_patch_diagnostic_compares_and_replays_equal_mask_controls(
         scene='a',
         frame_index=1,
         iterations=1,
-        artifact_dir=str(tmp_path / 'artifacts')
+        artifact_dir=str(tmp_path / 'artifacts'),
+        decoder_gradient_policy='full'
     )
     path = run_patch_diagnostic(config, 'controls')
     report = json.loads(path.read_text())
     assert report['status'] == 'complete'
+    assert report['decoder_gradient_policy'] == 'full'
+    assert gradient_policies and not any(gradient_policies)
     assert report['warmup_tokens'] == ['a0']
     assert len(report['arms']) == 18
     assert len(report['comparisons']) == 6
@@ -1845,6 +1910,14 @@ def test_patch_diagnostic_compares_and_replays_equal_mask_controls(
     monkeypatch.setattr('src.engine.patch_corpus.load_adversarial_experiment', lambda *args: (source, partition))
     corpus_plan_path = prepare_patch_corpus(multi, decision_path, survey_path, 'corpus')
     corpus_plan = json.loads(corpus_plan_path.read_text())
+    with pytest.raises(ValueError, match='gradient policy differs'):
+        prepare_patch_corpus(
+            replace(multi, decoder_gradient_policy='detached'),
+            decision_path,
+            survey_path,
+            'invalid-gradient-policy'
+        )
+
     assert len(corpus_plan['jobs']) == 6
     assert corpus_plan['unique_frames'] == 6
     assert sum(job['expected_eligible'] for job in corpus_plan['jobs']) == 15

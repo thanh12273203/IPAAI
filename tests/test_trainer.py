@@ -104,6 +104,44 @@ def test_base_trainer_keeps_tuple_batch_contract(tmp_path: Path, monkeypatch: py
     assert len(history['val_loss']) == 2
 
 
+def test_base_early_stopping_restores_only_after_checkpointing(tmp_path: Path) -> None:
+    snapshots = []
+    for restore in (False, True):
+        config = replace(
+            _base_config(tmp_path / str(restore)),
+            optimizer={'name': 'adamw', 'kwargs': {'lr': 0.01}},
+            callbacks=[{'name': 'early_stopping', 'kwargs': {
+                'patience': 0,
+                'min_delta': 1000.,
+                'restore_best_weights': restore
+            }}],
+            num_epochs=3,
+            eval_strategy='steps',
+            eval_steps=1,
+            save_ckpt=True
+        )
+        set_seed(42, deterministic=False)
+        trainer = Trainer(nn.Linear(2, 2), _dataset(), _dataset(), config=config, device='cpu')
+        trainer.train()
+        snapshots.append(torch.load(trainer.checkpoint_path, weights_only=True))
+        assert trainer.callbacks[0].should_stop
+        if restore:
+            for name, value in trainer.model.state_dict().items():
+                torch.testing.assert_close(value, trainer.callbacks[0].best_weights[name], rtol=0, atol=0)
+
+            with pytest.raises(RuntimeError, match='inference'):
+                trainer.save_checkpoint(epoch=0)
+
+            with pytest.raises(RuntimeError, match='inference'):
+                trainer.train()
+
+            trainer.load_checkpoint(trainer.checkpoint_path)
+            trainer.save_checkpoint(epoch=0, global_step=2)
+
+    for key in ('model_state_dict', 'optimizer_state_dict', 'scheduler_state_dict'):
+        torch.testing.assert_close(snapshots[0][key], snapshots[1][key], rtol=0, atol=0)
+
+
 def test_dataloader_hook_can_supply_custom_collate_function(tmp_path: Path) -> None:
     dataset = _dataset()
     trainer = CustomLoaderTrainer(
@@ -736,6 +774,97 @@ def test_checkpoint_rejects_changed_accumulation(tmp_path: Path) -> None:
         other.load_checkpoint(trainer.checkpoint_path)
 
 
+def _early_stopping_trainer(
+    path: Path,
+    restore_best_weights: bool,
+    strategy: str = 'steps',
+    device: str = 'cpu'
+) -> AnalyticTrainer:
+    config = replace(
+        _bevformer_config(
+            path,
+            num_epochs=3,
+            gradient_accumulation_steps=2,
+            scheduler={'name': 'exponential_lr', 'kwargs': {'gamma': 0.9}},
+            scheduler_interval='optimizer_step',
+            eval_strategy=strategy,
+            eval_steps=1,
+            callbacks=[{'name': 'early_stopping', 'kwargs': {
+                'patience': 0,
+                'min_delta': 1000.,
+                'restore_best_weights': restore_best_weights
+            }}],
+            save_best=False
+        ),
+        optimizer={'name': 'adamw', 'kwargs': {'lr': 0.05, 'weight_decay': 0.01}}
+    )
+    dataset = TemporalSamples(5, varied=True)
+    trainer = AnalyticTrainer(
+        ScalarDetector(0.25),
+        dataset,
+        dataset,
+        DataConfig(history_frames=1, image_size=(32, 32)),
+        config=config,
+        device=device
+    )
+    trainer.scaler = torch.amp.GradScaler(torch.device(device).type, enabled=True, init_scale=128., growth_interval=2)
+    return trainer
+
+
+@pytest.mark.parametrize('strategy', ['steps', 'epoch'])
+def test_early_stopping_saves_coherent_state_and_resumes_next_update(tmp_path: Path, strategy: str) -> None:
+    stopped = _early_stopping_trainer(tmp_path / 'restored', True, strategy)
+    set_seed(42, deterministic=False)
+    stopped.train()
+    reference = _early_stopping_trainer(tmp_path / 'reference', False, strategy)
+    set_seed(42, deterministic=False)
+    reference.train()
+    saved = torch.load(stopped.checkpoint_path, weights_only=True)
+    expected = torch.load(reference.checkpoint_path, weights_only=True)
+    for key in ('model_state_dict', 'optimizer_state_dict', 'scheduler_state_dict', 'scaler', 'epoch_totals'):
+        torch.testing.assert_close(saved[key], expected[key], rtol=0, atol=0)
+
+    for key in ('epoch', 'batch_offset', 'optimizer_step', 'micro_step', 'skipped_updates', 'last_validation_step'):
+        assert saved[key] == expected[key]
+
+    assert saved['callbacks'][0]['should_stop']
+    assert saved['callbacks'][0]['wait'] == 1
+    assert saved['scaler']['_growth_tracker'] == saved['optimizer_step'] % 2
+    assert saved['rng']['python'] == expected['rng']['python']
+    torch.testing.assert_close(saved['rng']['torch'], expected['rng']['torch'], rtol=0, atol=0)
+    torch.testing.assert_close(stopped.model.weight, stopped.callbacks[0].best_weights['weight'], rtol=0, atol=0)
+    assert not torch.equal(stopped.model.weight, saved['model_state_dict']['weight'])
+
+    # The returned model is for inference; it must not overwrite coherent latest state.
+    original_bytes = Path(stopped.checkpoint_path).read_bytes()
+    with pytest.raises(RuntimeError, match='inference'):
+        stopped.save_checkpoint()
+
+    with pytest.raises(RuntimeError, match='inference'):
+        stopped.train()
+
+    assert Path(stopped.checkpoint_path).read_bytes() == original_bytes
+    stopped.load_checkpoint(stopped.checkpoint_path)
+    stopped.train()
+    assert stopped.optimizer_step == saved['optimizer_step']
+    torch.testing.assert_close(stopped.model.weight, saved['model_state_dict']['weight'], rtol=0, atol=0)
+
+    # Explicitly reopening patience is separate from loading a terminal checkpoint.
+    next_states = []
+    for trainer in (reference, stopped):
+        trainer.load_checkpoint(trainer.checkpoint_path)
+        trainer.callbacks[0].should_stop = False
+        trainer.callbacks[0].wait = 0
+        trainer.train_config.max_optimizer_steps = saved['optimizer_step'] + 1
+        trainer.train()
+        next_states.append(torch.load(trainer.checkpoint_path, weights_only=True))
+
+    for key in ('model_state_dict', 'optimizer_state_dict', 'scheduler_state_dict', 'scaler', 'epoch_totals'):
+        torch.testing.assert_close(next_states[0][key], next_states[1][key], rtol=0, atol=0)
+
+    assert next_states[0]['optimizer_step'] == next_states[1]['optimizer_step'] == saved['optimizer_step'] + 1
+
+
 @pytest.mark.parametrize('device,precision', [('cpu', 'fp32'), ('cuda', 'fp16'), ('cuda', 'bf16')])
 def test_actual_bevformer_training_and_evaluation(tmp_path: Path, device: str, precision: str) -> None:
     if device == 'cuda' and not torch.cuda.is_available():
@@ -1345,6 +1474,23 @@ def _ddp_worker(rank: int, directory: str, backend: str, actual_model: bool) -> 
         saved = torch.load(trainer.checkpoint_path, weights_only=True, map_location='cpu')
         assert len(saved['rank_states']) == 2
         assert saved['contract']['world_size'] == 2
+
+        # Every rank restores best inference weights only after the latest save.
+        early = _early_stopping_trainer(root / 'early-stop', True, device=str(device))
+        early.train()
+        latest = torch.load(early.checkpoint_path, weights_only=True, map_location=device)
+        assert early.optimizer_step == 2 and early.callbacks[0].should_stop
+        assert not torch.equal(early.model_module.weight, latest['model_state_dict']['weight'])
+        weights = [torch.empty_like(early.model_module.weight) for _ in range(2)]
+        dist.all_gather(weights, early.model_module.weight)
+        torch.testing.assert_close(weights[0], weights[1], rtol=0, atol=0)
+        with pytest.raises(RuntimeError, match='inference'):
+            early.save_checkpoint()
+
+        early.load_checkpoint(early.checkpoint_path)
+        early.train()
+        assert early.optimizer_step == 2
+        torch.testing.assert_close(early.model_module.weight, latest['model_state_dict']['weight'], rtol=0, atol=0)
 
         # Padded shards, epoch reshuffling, rank-specific dropout and mid-epoch resume.
         dataset = TemporalSamples(9, varied=True)

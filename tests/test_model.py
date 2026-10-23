@@ -593,6 +593,49 @@ def test_spatial_total_point_layout_radial_initialization_and_weighting() -> Non
 
 # Detection head
 
+def test_decoder_full_reference_gradient_matches_forward_derivative() -> None:
+    torch.manual_seed(29)
+    head = DetectionHead(ModelConfig(
+        model_dim=8,
+        bev_shape=(3, 3),
+        num_object_queries=2,
+        num_decoder_layers=2,
+        num_decoder_heads=2,
+        decoder_ffn_dim=16,
+        decoder_dropout=0
+    )).eval().requires_grad_(False)
+    for layer in head.layers:
+        torch.nn.init.normal_(layer['regression'][-1].weight, std=0.25)
+
+    before = {name: value.clone() for name, value in head.state_dict().items()}
+    bev = torch.randn(1, 8, 3, 3, requires_grad=True)
+    legacy = head(bev)
+    full = head(bev, detach_references=False)
+    for name in legacy:
+        torch.testing.assert_close(full[name], legacy[name], rtol=0, atol=0)
+
+    gradient, = torch.autograd.grad(full['box_predictions'][0, 0, 0], bev)
+    legacy_gradient, = torch.autograd.grad(legacy['box_predictions'][0, 0, 0], bev)
+    discrepancies = []
+    for _ in range(3):
+        direction = torch.randn_like(bev)
+        direction /= direction.norm()
+        analytic = (gradient * direction).sum()
+        detached = (legacy_gradient * direction).sum()
+        for step in (0.01, 0.003):
+            plus = head(bev + step * direction)['box_predictions'][0, 0, 0]
+            minus = head(bev - step * direction)['box_predictions'][0, 0, 0]
+            numerical = (plus - minus) / (2 * step)
+            torch.testing.assert_close(analytic, numerical, rtol=0.08, atol=8e-6)
+            discrepancies.append(float((detached - numerical).abs().detach()))
+
+    assert max(discrepancies) > 1e-4
+    assert bev.grad is None
+    assert all(parameter.grad is None for parameter in head.parameters())
+    for name, value in head.state_dict().items():
+        torch.testing.assert_close(value, before[name], rtol=0, atol=0)
+
+
 def test_decoder_shapes_refinement_and_gradients() -> None:
     torch.manual_seed(3)
     config = ModelConfig(model_dim=16, bev_shape=(4, 5), num_object_queries=7, num_decoder_layers=2, decoder_ffn_dim=32, decoder_dropout=0.)
@@ -651,6 +694,67 @@ def test_target_config_mismatch_is_rejected() -> None:
 
 
 # BEVFormer
+
+def test_attack_candidate_preserves_history_and_full_image_gradients() -> None:
+    from src.engine import TemporalBEVState
+
+    torch.manual_seed(29)
+    model = BEVFormer(ModelConfig(
+        model_dim=8,
+        bev_shape=(3, 3),
+        bev_range=(-2., -2., 2., 2.),
+        num_attention_heads=2,
+        ffn_dim=16,
+        encoder_dropout=0,
+        num_object_queries=2,
+        num_decoder_layers=2,
+        num_decoder_heads=2,
+        decoder_ffn_dim=16,
+        decoder_dropout=0
+    )).eval().requires_grad_(False)
+    for layer in model.detection_head.layers:
+        torch.nn.init.normal_(layer['regression'][-1].weight, std=0.25)
+
+    versions = {name: value._version for name, value in model.state_dict(keep_vars=True).items()}
+    images = torch.randn(1, 1, 6, 3, 32, 32, requires_grad=True)
+    transforms = torch.eye(4).repeat(1, 1, 6, 1, 1)
+    transforms[..., 2, 3] = 10
+    batch = {
+        'images': images,
+        'camera_from_ego': transforms,
+        'camera_intrinsics': torch.tensor([[10., 0., 16.], [0., 10., 16.], [0., 0., 1.]]).repeat(1, 1, 6, 1, 1),
+        'ego_to_global': torch.eye(4).reshape(1, 1, 4, 4),
+        'sample_tokens': ['history'],
+        'scene_tokens': ['scene'],
+        'timestamps': torch.tensor([[1]])
+    }
+    state = TemporalBEVState()
+    with torch.no_grad():
+        state.forward(model, batch)
+
+    previous = state.bev.clone()
+    current_images = images.detach().clone().requires_grad_()
+    current = {**batch, 'images': current_images, 'sample_tokens': ['current'], 'timestamps': torch.tensor([[2]])}
+    legacy = state.candidate(model, current)
+    full = state.candidate(model, current, detach_decoder_references=False)
+    for name in legacy.output:
+        torch.testing.assert_close(full.output[name], legacy.output[name], rtol=0, atol=0)
+
+    gradient, = torch.autograd.grad(full.output['box_predictions'][0, 0, 0], current_images)
+    legacy_gradient, = torch.autograd.grad(legacy.output['box_predictions'][0, 0, 0], current_images)
+    repeated = state.candidate(model, current)
+    repeated_gradient, = torch.autograd.grad(repeated.output['box_predictions'][0, 0, 0], current_images)
+    torch.testing.assert_close(repeated_gradient, legacy_gradient, rtol=0, atol=0)
+    assert torch.isfinite(gradient).all()
+    assert (gradient.abs().sum(dim=(-1, -2, -3)) > 0).all()
+    assert (gradient - legacy_gradient).abs().max() > 1e-8
+    assert images.grad is None and current_images.grad is None
+    assert not state.bev.requires_grad
+    assert state.token == 'history'
+    torch.testing.assert_close(state.bev, previous, rtol=0, atol=0)
+    assert all(parameter.grad is None for parameter in model.parameters())
+    assert versions == {name: value._version for name, value in model.state_dict(keep_vars=True).items()}
+
 
 def test_encoder_order_history_reset_and_gradients() -> None:
     torch.manual_seed(17)

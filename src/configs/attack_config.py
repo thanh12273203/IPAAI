@@ -72,6 +72,9 @@ class PGDConfig:
     `epsilon` and `step_size` are measured before normalization in `[0, 1]`.
     Camera names follow the dataset ordering. Optimization uses FP32, uniform
     random starts, and a local seed without changing global random state.
+    `decoder_gradient_policy='full'` retains current-frame decoder reference
+    derivatives. The default `detached` preserves historical attack settings;
+    changing this policy defines a new experiment, not a compatible resume.
     """
 
     epsilon: float = 5 / 255
@@ -83,8 +86,11 @@ class PGDConfig:
     seed: int = 42
     objective: str = 'classification'
     localization_match_distance: float = 2.0
+    decoder_gradient_policy: str = 'detached'
 
     def __post_init__(self) -> None:
+        if self.decoder_gradient_policy not in ('detached', 'full'):
+            raise ValueError("`decoder_gradient_policy` must be detached or full.")
         if self.objective not in ('classification', 'planar_center', 'orientation'):
             raise ValueError("Unknown PGD objective.")
         if (
@@ -374,6 +380,8 @@ class PatchDiagnosticConfig:
     single `scene`/`frame_index` diagnostic. `frame_indices=None` scores complete
     scenes; explicit indices score that subset with all preceding clean history.
     `scene_frame_indices` can instead specify different indices for each scene.
+    `decoder_gradient_policy='full'` retains current-frame reference derivatives;
+    omitted settings preserve the historical `detached` attack policy.
     """
 
     evaluation: RobustnessEvaluationConfig
@@ -393,6 +401,7 @@ class PatchDiagnosticConfig:
     artifact_dir: str = 'data/adversarial/bevformer_r50_epoch16'
     selection_policy: str = 'legacy_paired'
     scene_frame_indices: Optional[Dict[str, Tuple[int, ...]]] = None
+    decoder_gradient_policy: str = 'detached'
 
     def __post_init__(self) -> None:
         if self.evaluation.subset != 'development':
@@ -459,7 +468,8 @@ class PatchDiagnosticConfig:
             iterations=self.iterations,
             restarts=self.restarts,
             random_start=self.random_start,
-            seed=self.seed
+            seed=self.seed,
+            decoder_gradient_policy=self.decoder_gradient_policy
         )
 
     @classmethod
@@ -489,7 +499,7 @@ class PatchDiagnosticConfig:
 
         allowed = {
             'patch': {'scale', 'match_distance', 'near_depth', 'artifact_dir', 'constant_color', 'selection_policy'},
-            'optimization': {'step_size', 'iterations', 'restarts', 'random_start', 'seed'},
+            'optimization': {'step_size', 'iterations', 'restarts', 'random_start', 'seed', 'decoder_gradient_policy'},
             'sample': {'scene', 'frame_index'},
             'schedule': {'scenes', 'frame_indices', 'scene_frame_indices'}
         }

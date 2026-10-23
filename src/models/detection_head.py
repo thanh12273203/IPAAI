@@ -23,7 +23,7 @@ class DetectionHead(nn.Module):
     Each layer performs query self-attention, deformable BEV cross-attention,
     and a ReLU feed-forward network, with post-residual LayerNorm. Learned
     normalized xyz references are refined in inverse-sigmoid space; xy drives
-    BEV sampling and refined references detach between layers. All layers
+    BEV sampling and refined references detach between layers by default. All layers
     expose predictions for future auxiliary losses. Ten sigmoid class logits
     follow the dataset's `DETECTION_CLASSES` order, without a background logit.
     Box encoding is normalized xyz, log(wlh), sin(yaw), cos(yaw), matching
@@ -88,7 +88,7 @@ class DetectionHead(nn.Module):
         layers.append(nn.Linear(channels, outputs))
         return nn.Sequential(*layers)
 
-    def forward(self, bev: Tensor) -> Dict[str, Tensor]:
+    def forward(self, bev: Tensor, detach_references: bool = True) -> Dict[str, Tensor]:
         """
         Predict classes and encoded current-ego boxes at every decoder layer.
 
@@ -96,6 +96,10 @@ class DetectionHead(nn.Module):
         ----------
         bev : Tensor
             Finite BEV features `[B, C, H_bev, W_bev]` on the configured grid.
+        detach_references : bool
+            Preserve the training reference-detachment policy by default. False
+            retains reference-coordinate derivatives for frozen-model input
+            attacks, with identical forward values and checkpoint parameters.
 
         Returns
         -------
@@ -138,7 +142,7 @@ class DetectionHead(nn.Module):
                 prediction = torch.cat((center, delta[..., 3:]), dim=-1)
 
             boxes.append(prediction)
-            reference = center.detach()
+            reference = center.detach() if detach_references else center
 
         return {
             'class_logits': classes[-1],

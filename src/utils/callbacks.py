@@ -43,7 +43,15 @@ class EarlyStopping(BaseCallback):
     min_delta : float
         Minimum change required to count as improvement.
     restore_best_weights : bool
-        Whether to retain and restore the best observed model weights.
+        Restore the best observed weights at training end after resumable
+        checkpoints are saved. The restored model is for inference; load a
+        checkpoint before continuing training or saving training state.
+
+    Notes
+    -----
+    BEVFormer checkpoints retain `should_stop` and `wait`. To deliberately
+    continue a stopped run, clear `should_stop` and reset `wait` after loading.
+    Best score and best weights can be retained for subsequent comparisons.
     """
 
     def __init__(
@@ -103,17 +111,14 @@ class EarlyStopping(BaseCallback):
         if self.wait > self.patience:
             self.stopped_epoch = epoch
             self.should_stop = True
-            if (
-                self.restore_best_weights
-                and self.best_weights is not None
-                and trainer is not None
-            ):
-                trainer.model.load_state_dict(self.best_weights)
-
             print(
                 f"Early stopping at epoch {epoch + 1}. "
                 f"Best {self.monitor}: {self.best_score:.4f}"
             )
+
+    def on_train_end(self, trainer: 'Trainer', logs: Optional[Dict[str, float]] = None) -> None:
+        if self.should_stop and self.restore_best_weights and self.best_weights is not None:
+            trainer._restore_inference_weights(self.best_weights)
 
 
 CALLBACK_REGISTRY = {

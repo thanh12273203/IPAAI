@@ -76,8 +76,19 @@ def _prediction_tensors(value: Dict[str, Any]) -> Dict[str, Tensor]:
     return result
 
 
-def _candidate(model: BEVFormer, state: TemporalBEVState, batch: BEVBatch, rgb: Tensor, transform: ImagePreprocessor) -> TemporalBEVCandidate:
-    return state.candidate(model, {**batch, 'images': transform.normalize(rgb).unsqueeze(1)})
+def _candidate(
+    model: BEVFormer,
+    state: TemporalBEVState,
+    batch: BEVBatch,
+    rgb: Tensor,
+    transform: ImagePreprocessor,
+    decoder_gradient_policy: str = 'detached'
+) -> TemporalBEVCandidate:
+    return state.candidate(
+        model,
+        {**batch, 'images': transform.normalize(rgb).unsqueeze(1)},
+        detach_decoder_references=decoder_gradient_policy == 'detached'
+    )
 
 
 def _commit_observation(
@@ -298,7 +309,15 @@ def _generate_scenes(
                     )
 
             def objective(value: Tensor) -> Tensor:
-                return frame_criterion(_candidate(model, states['pgd'], batch, value, transform).output, batch['targets'])
+                proposed = _candidate(
+                    model,
+                    states['pgd'],
+                    batch,
+                    value,
+                    transform,
+                    decoder_gradient_policy=attack.decoder_gradient_policy
+                )
+                return frame_criterion(proposed.output, batch['targets'])
 
             if scheduled:
                 no_eligible = isinstance(frame_criterion, FixedLocalizationObjective) and not frame_criterion.associations
@@ -653,7 +672,14 @@ def run_pgd_diagnostic(config: PGDDiagnosticConfig, run_name: str) -> Path:
     criterion = FinalClassificationObjective(LossConfig(**source['contract']['loss']), inference.data_config.center_range).eval()
 
     def candidate(value: Tensor) -> TemporalBEVCandidate:
-        return _candidate(model, state, batch, value, preprocessor)
+        return _candidate(
+            model,
+            state,
+            batch,
+            value,
+            preprocessor,
+            decoder_gradient_policy=config.attack.decoder_gradient_policy
+        )
 
     if config.attack.objective != 'classification':
         with torch.no_grad():

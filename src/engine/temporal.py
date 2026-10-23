@@ -89,7 +89,12 @@ class TemporalBEVState:
         self.finished_scenes = set()
         self._revision = 0
 
-    def candidate(self, model: BEVFormer, batch: BEVBatch) -> 'TemporalBEVCandidate':
+    def candidate(
+        self,
+        model: BEVFormer,
+        batch: BEVBatch,
+        detach_decoder_references: bool = True
+    ) -> 'TemporalBEVCandidate':
         """
         Evaluate an observation without changing committed temporal memory.
 
@@ -99,6 +104,9 @@ class TemporalBEVState:
             Evaluation-mode model. The caller controls gradients and precision.
         batch : BEVBatch
             One chronological target with temporal image/calibration axes.
+        detach_decoder_references : bool
+            False retains current-frame decoder reference derivatives for an
+            input attack. Previous temporal state remains fixed and detached.
 
         Returns
         -------
@@ -133,7 +141,8 @@ class TemporalBEVState:
             camera_intrinsics=batch['camera_intrinsics'][:, -1],
             previous_bev=previous,
             previous_ego_to_global=previous_pose,
-            current_ego_to_global=pose
+            current_ego_to_global=pose,
+            detach_decoder_references=detach_decoder_references
         )
         return TemporalBEVCandidate(output, bev, pose, scene, batch['sample_tokens'][0], timestamp, self, self._revision)
 

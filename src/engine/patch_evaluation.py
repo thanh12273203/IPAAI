@@ -67,7 +67,11 @@ def _evaluate_patch_frame(
     def candidate(value: Tensor) -> TemporalBEVCandidate:
         normalized = batch.copy()
         normalized['images'] = transform.normalize(value).unsqueeze(1)
-        return state.candidate(model, normalized)
+        return state.candidate(
+            model,
+            normalized,
+            detach_decoder_references=config.decoder_gradient_policy == 'detached'
+        )
 
     with torch.no_grad():
         clean_candidate = candidate(rgb)
@@ -99,6 +103,7 @@ def _evaluate_patch_frame(
         policy=config.selection_policy
     )
     report['selection_policy'] = config.selection_policy
+    report['decoder_gradient_policy'] = config.decoder_gradient_policy
     report['target_policy'] = _TARGET_POLICIES[config.selection_policy]
     report['eligibility_reason'] = selection['status']
     report['candidates'] = candidates
@@ -999,6 +1004,7 @@ def summarize_patch_calibrations(report_paths: Sequence[Path]) -> Dict[str, Any]
         identity = json.loads(json.dumps(provenance))
         identity.pop('environment', None)
         identity['config']['evaluation'].pop('device', None)
+        identity['config'].setdefault('decoder_gradient_policy', 'detached')
         policy = identity['config'].setdefault('selection_policy', 'legacy_paired')
         if policy not in _TARGET_POLICIES:
             raise ValueError("Unknown patch selection policy in calibration provenance.")

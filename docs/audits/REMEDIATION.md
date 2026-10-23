@@ -8,10 +8,12 @@ Assessment date: **2026-10-22**. Implementation checkout: `main` at
 This document assesses all findings in [AUDIT_REPORT.md](AUDIT_REPORT.md)
 against the current implementation, [AGENTS.md](../../AGENTS.md),
 [TASKS.md](../../TASKS.md), frozen experiment metadata, and the primary sources
-linked below. **Implementation is pending user approval.** No production code,
-configuration, checkpoint, experiment artifact, or running job was changed.
-Commit SHA cells intentionally remain empty; the checkout SHA above identifies
-the assessment baseline, not a remediation commit.
+linked below. The initial assessment changed no production code, configuration,
+checkpoint, experiment artifact, or running job. **The user subsequently approved
+implementation of AUD-001 and subsequently AUD-002.** Their corrections and
+verification are recorded below; all other findings remain pending approval. Commit SHA cells intentionally
+remain empty: no remediation commit has been made. The checkout SHA above
+identifies the assessment baseline, not a remediation commit.
 
 The original audit covered a dirty `debugging` checkout based on
 `f1c8253fd4b6a62423f3914aa293bc313317717f`. Its complete dirty diff was not
@@ -44,13 +46,13 @@ Priorities describe execution order and claim restrictions, not new severity
 ratings. **P1:** resolve before the affected scientific claim or training path
 is used. **P2:** scoped infrastructure correction or verification. **P3:**
 documentation or investigation; no immediate numerical change justified.
-All proposed work, including documentation changes outside this file, requires
-approval. Detailed corrections and regression requirements follow the register.
+Only AUD-001 and AUD-002 implementation has been authorized. Detailed corrections and
+regression requirements follow the register.
 
 | Finding ID | Assessment | Priority | Proposed correction | Required regression tests | Current status | Commit SHA |
 | --- | --- | --- | --- | --- | --- | --- |
-| AUD-001 | Confirmed attack-derivative limitation; intentional training detach | P1 | Explicit, output-equivalent attack gradient policy; measure strength | Directional derivatives, forward/state equality, real development comparison | Assessed; strength impact unverified; awaiting approval | |
-| AUD-002 | Confirmed conditional checkpoint bug | P1 before restoring early stopping is enabled | Separate coherent latest state from best inference weights | Early-stop checkpoint and next-update equivalence | Reproduced callback behavior; fix awaiting approval | |
+| AUD-001 | Confirmed attack-derivative limitation; intentional training detach | P1 | Explicit, output-equivalent attack gradient policy; measure strength | Directional derivatives, forward/state equality, real development comparison | Restored to main checkout after accidental discard; CPU verified; uncommitted; frozen-checkpoint strength impact unmeasured | |
+| AUD-002 | Confirmed conditional checkpoint bug | P1 before restoring early stopping is enabled | Separate coherent latest state from best inference weights | Early-stop checkpoint and next-update equivalence | Implemented; CPU and two-rank Gloo verified; uncommitted | |
 | AUD-003 | Confirmed silent configuration loss | P2; before new configuration-dependent experiments | Reject unsupported options; record effective settings | Invalid-key failures and valid option round trips | Reproduced; fix awaiting approval | |
 | AUD-004 | Confirmed subset identity/loading mismatch | P2 | Resolve nested selection without expanding its population | Direct/subset/nested loading and chronological identity | Confirmed by current serializer/loader; awaiting approval | |
 | AUD-005 | Confirmed generic DDP evaluation duplication | P2 | Count each evaluation sample once with safe synchronization | Two-rank versus single-rank metrics and population | Reproduced sampler behavior; DDP integration pending | |
@@ -104,6 +106,95 @@ history, precision, targets, and masks. Measure runtime/memory too. Treat the
 empirical comparison as an experiment, not a unit test requiring every sample
 to improve. A full-gradient candidate need not win every nonconvex optimization.
 
+#### Implementation and verification — 2026-10-22
+
+Implemented in the isolated Git worktree `/tmp/ipaai-aud001`, based on
+`e0a5481` (`docs: plan audit remediation`). The changes were subsequently
+transferred to `/home/thanh/IPAAI` at the user's request. After an accidental
+discard, the same implementation and tests were restored from that worktree on
+2026-10-23 and verified again alongside AUD-002. Changes remain unstaged and
+uncommitted. No experiment configuration or artifact was edited and no source-hash
+check was bypassed. The legacy patch plan still requires its original source
+snapshot at `e0a5481` for any restart. AUDIT_REPORT.md is unchanged.
+
+The numerical correction is one conditional assignment in `DetectionHead.forward`:
+retain `center` instead of `center.detach()` when explicitly requested.
+The existing default remains detached. A per-call `detach_decoder_references`
+argument routes through `BEVFormer.forward` and `TemporalBEVState.candidate`;
+it does not mutate a shared model attribute or change the temporal-history policy.
+No architecture, checkpoint parameter, training loss, or optimizer was changed.
+
+`PGDConfig` and `PatchDiagnosticConfig` now validate and serialize
+`decoder_gradient_policy`, accepting `detached` and `full`. Missing fields retain
+the historical detached policy. Explicitly select `full` in a **new** experiment:
+
+```yaml
+# Pixel PGD: add to the existing attack mapping.
+attack:
+  decoder_gradient_policy: full
+
+# Patch attacks: add to the existing optimization mapping instead.
+optimization:
+  decoder_gradient_policy: full
+```
+
+These are configuration fragments for the two separate YAML formats, not one
+standalone runnable configuration. Existing reusable YAMLs were not edited.
+PGD diagnostics, corpus generation, sweeps, and patch trials pass the selected
+policy into the differentiable forward. Serialized configurations distinguish
+the policies; patch frame reports also identify it explicitly. PGD resume/replay
+rejects a policy mismatch. Patch calibration comparisons preserve the distinction,
+and corpus preparation rejects a policy different from its calibration evidence.
+Historical PGD manifests without the field still resolve to `detached`.
+Pinned patch plans retain their existing source-hash restrictions; this change
+does not authorize resuming an old plan against modified source files.
+
+Regression coverage added or extended:
+
+- The actual two-layer decoder matches independent directional finite differences
+  with nonzero refinement weights at two step sizes and three directions. The
+  same fixture exhibits a substantial mismatch under the legacy policy. Every
+  returned forward tensor is exactly equal between policies; weights and buffers
+  are unchanged and parameter gradients remain absent.
+- A small, actual six-camera BEVFormer exercises the candidate-to-model-to-decoder
+  route with previous temporal state. All cameras receive finite nonzero input
+  gradients, the policies produce different input gradients with identical outputs,
+  and a subsequent default call recovers the original gradient. Committed history,
+  parameters, buffers and prior-input gradients remain unchanged.
+- Existing training tests retain the default decoder detachment and historical
+  no-gradient behavior. Configuration, PGD corpus/sweep, patch control/replay and
+  calibration tests verify selection, provenance and mismatch rejection. Legacy
+  manifests omitting the field remain replayable under the detached policy.
+
+The new decoder regression was run before the implementation and failed because
+the full-gradient API did not exist. After implementation it passed. A temporary
+test-hook variable-name collision was fixed during test development; no production
+failure remains in the completed relevant test runs.
+
+Commands were run from `/tmp/ipaai-aud001` using
+`/home/thanh/IPAAI/venv/bin/python -m pytest`, with `PYTHONPATH=.`,
+`CUDA_VISIBLE_DEVICES=''`, `PYTHONDONTWRITEBYTECODE=1`,
+`MPLCONFIGDIR=/tmp/ipaai-aud001-mpl`, and `-p no:cacheprovider`:
+
+| Selection | Result |
+| --- | --- |
+| `tests/test_model.py tests/test_adversarial.py` | **113 passed, 3 skipped**, 26.83 seconds |
+| `tests/test_trainer.py -k 'history_has_no_gradient or actual_bevformer_training_and_evaluation or chronological_validation or stream_rejects_reordering or mid_epoch_resume'` | **5 passed, 2 skipped, 55 deselected**, 76.21 seconds |
+| `git diff --check` | Passed |
+
+The five skipped cases require CUDA; tests deliberately did not compete with
+active GPU jobs. The added tests are synthetic CPU regressions, including an
+actual small BEVFormer, not attacks on the trained epoch-16 checkpoint.
+
+**Remaining concern:** the code-level derivative defect is corrected for explicitly
+selected `full` experiments, but attack-strength improvement and production GPU
+memory/runtime cost on the frozen checkpoint have not been measured. Existing
+corpora still use their recorded legacy policy and have not been regenerated.
+That paired development comparison, followed by AUD-012's broader strength study,
+remains separate empirical work; neither convergence nor stronger attacks are
+claimed here. Further work on attack strength remains separate from the approved
+AUD-002 checkpoint correction; neither finding has been committed.
+
 ### AUD-002 — Early stopping and checkpoint coherence
 
 **Evidence and interpretation.**
@@ -132,6 +223,74 @@ counters, RNG and accumulation state. Compare the next update to a coherent
 reference continuation. Include restoration disabled, normal continuation, and
 distributed callback/stop synchronization; validate AMP scaler state on CUDA
 where available. A callback-only test is insufficient to close this finding.
+
+#### Implementation and verification — 2026-10-23
+
+The correction is in the main checkout, uncommitted. `EarlyStopping.on_epoch_end`
+now records the stop decision without restoring model weights. Its
+`on_train_end` hook restores the retained best weights only after the training
+loop has saved its coherent latest state. This uses the existing lifecycle in
+both trainers; checkpoint ordering, architecture, optimization and checkpoint
+format remain unchanged. `restore_best_weights=False` retains its behavior.
+
+The generic Trainer provides two small protected helpers to mark a weights-only
+restoration and reject subsequent training or resumable saves. Both trainer
+implementations enforce that guard and clear it after a successful full checkpoint
+load. This also prevents a caller from reintroducing the defect by calling
+`save_checkpoint()` manually after training returned the best inference model.
+Saving the returned model's weights alone for inference remains possible.
+
+BEVFormer resume restores the saved callback stop/wait/best state. Calling
+`train()` on a terminal early-stopped checkpoint performs no update. Continuing
+deliberately requires loading the coherent checkpoint and explicitly clearing
+`should_stop` and resetting `wait`; retaining the recorded best score/weights
+preserves the prior selection baseline. The generic trainer's pre-existing
+checkpoint format does not persist callback state; this correction does not
+add that separate capability or claim equivalent callback resume for that format.
+
+Production files changed for AUD-002:
+
+- `src/utils/callbacks.py`: defer restoration to training end and document usage.
+- `src/engine/trainer.py`: inference-only state guard, restore helper and load reset.
+- `src/engine/bevformer_trainer.py`: enforce the guard, preserve terminal stop
+  semantics and clear the guard on full resume.
+
+`tests/test_trainer.py` adds actual train/save/load regressions with AdamW,
+dropout, accumulation, optimizer-step scheduling and an enabled CPU GradScaler.
+Both step-based and epoch-based validation reproduce the old mixed-age defect:
+before the fix, saved scalar weights were `0.94949996` versus coherent
+`0.90407264`, and `0.87078786` versus `0.80188632`, respectively. Both tests failed
+at model-state equality before the production change and passed afterward.
+They compare saved parameters, optimizer moments, scheduler/scaler state,
+counters, epoch accumulators and RNG state; verify that returned best weights
+remain distinct; reject later mixed-state saves/training; and compare the next
+update after explicitly reopening patience against the coherent reference.
+
+Additional coverage checks the generic trainer lifecycle and extends the existing
+two-rank DDP regression to verify synchronized restoration, coherent checkpoint
+loading, terminal-stop behavior and absence of a collective deadlock. Model and
+adversarial tests also rerun the restored AUD-001 changes.
+
+All commands ran from `/home/thanh/IPAAI` with `venv/bin/python -m pytest`,
+`PYTHONPATH=.`, `OMP_NUM_THREADS=2`, `MKL_NUM_THREADS=2`,
+`CUDA_VISIBLE_DEVICES=''`, `PYTHONDONTWRITEBYTECODE=1`,
+`MPLCONFIGDIR=/tmp/ipaai-aud002-mpl`, and `-p no:cacheprovider`:
+
+| Selection | Result |
+| --- | --- |
+| `tests/test_model.py tests/test_adversarial.py tests/test_trainer.py -k 'not ddp and not cli and not download'` | **167 passed, 8 skipped, 6 deselected**, 26.55 seconds |
+| `tests/test_trainer.py -k 'ddp and gloo'` | **2 passed, 63 deselected**, 15.82 seconds |
+| `git -c core.whitespace=cr-at-eol diff --check` | Passed; existing CRLF line endings retained in generic trainer/callback files |
+
+The first sandboxed Gloo attempt could not resolve loopback and failed before
+running distributed training. The CPU-only DDP cases then passed outside the
+sandbox with local socket access. CUDA cases remain untested; the eight skips in
+the main selection are CUDA-dependent. CLI/download tests were excluded.
+
+**Status:** AUD-002's implementation defect is corrected and regression-verified,
+pending user review and commit approval. Existing mixed-age checkpoints cannot
+be repaired retroactively by this change. The frozen baseline had callbacks
+disabled, and no trained checkpoint or experiment artifact was altered.
 
 ### AUD-003 — Silently discarded configuration options
 

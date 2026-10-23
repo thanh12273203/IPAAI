@@ -218,7 +218,8 @@ class BEVFormer(nn.Module):
         current_ego_to_global: Optional[Tensor] = None,
         history_valid_mask: Optional[Tensor] = None,
         can_bus: Optional[Tensor] = None,
-        only_bev: bool = False
+        only_bev: bool = False,
+        detach_decoder_references: bool = True
     ) -> Tuple[Dict[str, Tensor], Tensor]:
         """
         Encode current images and return outputs plus explicit temporal state.
@@ -250,6 +251,9 @@ class BEVFormer(nn.Module):
 
         only_bev : bool
             Skip the detection decoder for historical feature construction.
+        detach_decoder_references : bool
+            False retains decoder reference-coordinate derivatives for input
+            attacks. Training and ordinary inference keep the default policy.
 
         Returns
         -------
@@ -275,6 +279,6 @@ class BEVFormer(nn.Module):
         )
         outputs = {'bev_features': current_bev, 'aligned_previous_bev': aligned}
         if not only_bev:
-            outputs.update(self.detection_head(current_bev))
+            outputs.update(self.detection_head(current_bev, detach_references=detach_decoder_references))
 
         return outputs, current_bev

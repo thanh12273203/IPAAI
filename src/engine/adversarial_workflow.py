@@ -494,7 +494,15 @@ def run_pgd_sweep(config: PGDSweepConfig, run_name: str, resume: bool = False) -
                                 )
 
                         def objective(value: Tensor) -> Tensor:
-                            return frame_criterion(_candidate(model, state, batch, value, transform).output, batch['targets'])
+                            proposed = _candidate(
+                                model,
+                                state,
+                                batch,
+                                value,
+                                transform,
+                                decoder_gradient_policy=attack.decoder_gradient_policy
+                            )
+                            return frame_criterion(proposed.output, batch['targets'])
 
                         no_eligible = isinstance(frame_criterion, FixedLocalizationObjective) and not frame_criterion.associations
                         result = projected_gradient_ascent(
