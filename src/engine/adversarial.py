@@ -43,6 +43,10 @@ def _checkpoint_source(checkpoint_path: Path) -> Dict[str, Any]:
     # JSON normalization preserves the complete contract while converting tuples to lists.
     contract = json.loads(_json_bytes(checkpoint['contract']))
     ModelConfig(**contract['model']).validate_data_config(DataConfig(**contract['data']))
+    for name in ('train_dataset', 'val_dataset'):
+        if 'dataset' in contract[name] or 'indices' in contract[name]:
+            raise ValueError("The frozen 700/150-scene baseline requires complete datasets, not subset identities.")
+
     manifest = SceneSplitManifest.from_dict(contract['val_dataset']['manifest'])
     if contract['train_dataset']['manifest'] != contract['val_dataset']['manifest']:
         raise ValueError("Saved training and validation manifests must agree.")

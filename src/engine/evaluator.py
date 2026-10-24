@@ -18,7 +18,6 @@ from ..utils.data import (
     AdversarialReplayDataset,
     ImagePreprocessor,
     NuScenesDataset,
-    SceneSplitManifest,
     bevformer_collate_fn,
     move_batch_to_device,
     replay_adversarial_observation
@@ -58,7 +57,8 @@ def load_bevformer_inference(
     Parameters
     ----------
     checkpoint_path : str or Path
-        Explicit full trainer checkpoint, including model/data contract.
+        Explicit full trainer checkpoint, including model/data contract. Saved
+        validation subsets retain their exact population and chronological order.
     device : str
         Model device; weights and inference inputs use FP32 by default.
     dataroot : str or Path, optional
@@ -104,12 +104,9 @@ def load_bevformer_inference(
         data_config = replace(data_config, dataroot=str(dataroot))
 
     model_config.validate_data_config(data_config)
-    manifest = SceneSplitManifest.from_dict(contract['val_dataset']['manifest'])
-    dataset = NuScenesDataset(
+    dataset = NuScenesDataset.from_identity(
+        contract['val_dataset'],
         data_config.dataroot,
-        manifest,
-        split='validation',
-        history_frames=0,
         image_transform=ImagePreprocessor(data_config.image_size, mean=data_config.mean, std=data_config.std),
         filter_empty_boxes=data_config.filter_empty_boxes
     )
@@ -153,7 +150,8 @@ def export_comparison_video(
     output_path : str or Path
         New MP4 destination; existing files are never overwritten.
     scene : str, optional
-        Saved validation scene name or token. Defaults to the first by name.
+        Scene name or token represented in the saved evaluation population.
+        Defaults to the first represented scene by name.
     dataroot : str or Path, optional
         Relocated dataset root; all other data settings come from the checkpoint.
     device : str
@@ -200,7 +198,11 @@ def export_comparison_video(
     )
     model, dataset, data_config = inference.model, inference.dataset, inference.data_config
     manifest = dataset.manifest
-    references = sorted(manifest.validation_scenes, key=lambda value: value.name)
+    present_scenes = {dataset.samples[token]['scene_token'] for token in dataset.sample_tokens}
+    references = sorted(
+        [reference for reference in manifest.selected_scenes if reference.token in present_scenes],
+        key=lambda value: value.name
+    )
     selected = next((value for value in references if scene in (value.name, value.token)), None) if scene else next(iter(references), None)
     if selected is None:
         raise ValueError(f"No matching validation scene: {scene!r}")

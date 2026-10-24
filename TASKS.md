@@ -219,7 +219,7 @@ PYTHONPATH=. venv/bin/python scripts/evaluate_patch.py \
 4. Evaluate adaptive attacks on the defended pipeline before claiming adaptive
    white-box robustness.
 
-## Audit Remediation: AUD-001 and AUD-002 - Implemented, Awaiting Review
+## Audit Remediation: AUD-001 through AUD-005
 
 - Restored the explicit `full` decoder gradient policy for PGD and patch attacks
   from `/tmp/ipaai-aud001` into the main checkout after an accidental discard.
@@ -234,14 +234,54 @@ PYTHONPATH=. venv/bin/python scripts/evaluate_patch.py \
   saves require reloading coherent state. Terminal BEVFormer callback state is
   preserved; continuing deliberately requires explicitly resetting its stop/wait
   fields after loading. CPU and two-rank Gloo regressions verify the lifecycle.
-- Changes remain unstaged and uncommitted. No existing attacks were regenerated.
-  Frozen-checkpoint attack-strength and GPU resource measurements remain pending;
-  the remaining audit findings are not implemented.
+- AUD-001 and AUD-002 were subsequently committed; independent review details
+  are in `docs/audits/VERIFICATION.md`. No existing attacks were regenerated.
+  Frozen-checkpoint attack-strength and GPU resource measurements remain pending.
+- AUD-003 is implemented and awaits review, uncommitted: component factories
+  preserve constructor options and reject unsupported ones with context; the
+  generic training-config builder rejects unknown fields. Fresh and resumed
+  BEVFormer environment metadata records effective optimizer group settings.
+  Regression results and remaining validation boundaries are recorded in
+  `docs/audits/REMEDIATION.md`.
+- AUD-004 is implemented and awaits review, uncommitted: inference reconstructs
+  direct and nested NuScenes subsets without changing their selected tokens or
+  order. Chronological gaps reset memory; invalid ordering is rejected. Video
+  selection uses represented scenes, while frozen attack creation continues to
+  require the complete baseline population. Verification is recorded in
+  `docs/audits/REMEDIATION.md`.
+- AUD-005 is implemented and awaits review, uncommitted: generic distributed
+  validation/test evaluation uses each sample once on rank zero, synchronizes
+  model parameters and buffers, and shares global metrics across ranks. Training
+  sampling and BEVFormer-specific evaluation remain unchanged. CPU and two-rank
+  Gloo verification is recorded in `docs/audits/REMEDIATION.md`.
 
 ## Next Action
 
-Review the restored AUD-001 and new AUD-002 changes before committing. Separately,
-diagnose the Phase 11 Step 4 worker failure before resuming its frozen plan from
-the original source snapshot. Review all three policy reports and verification
+Review the uncommitted AUD-003 through AUD-005 changes before committing, then
+follow the post-remediation experiment order below. Remaining audit investigations
+and attack-strength measurements are not established by these implementation tests.
+Separately, diagnose the Phase 11 Step 4 worker failure before resuming its frozen plan
+from the original source snapshot. Review all three policy reports and verification
 results after generation finishes before marking the step complete. Phase 12
 temporal attacks follow Step 4 and have not started.
+
+## Post-Remediation Experiment Order
+
+1. Finish the implementation fixes and their regression verification.
+2. Verify the existing detector checkpoint and clean evaluation. Keep its weights
+   unless a confirmed training defect or an intentional training-contract change
+   establishes a need to retrain.
+3. Compare the legacy `detached` and corrected `full` attack gradients and attack
+   strength on development scenes, with the detector and comparison population fixed.
+4. Recalibrate PGD and patch settings where needed, including patch iteration
+   count and step size, before freezing the corrected attack configuration.
+5. Regenerate final attack corpora using the corrected gradient policy and frozen
+   development-selected settings. These attacks optimize observations against
+   the frozen detector; they do not retrain detector weights.
+6. Verify saved-artifact replay and complete the planned independent inference
+   verification before reporting final corrected robustness results.
+
+Keep existing corpora as explicitly labeled historical results until replacements
+are validated. Successful replay alone does not establish attack strength. This
+sequence records the plan; it does not launch experiments or approve detector
+retraining automatically.

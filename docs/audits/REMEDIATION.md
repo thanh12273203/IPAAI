@@ -10,10 +10,11 @@ against the current implementation, [AGENTS.md](../../AGENTS.md),
 [TASKS.md](../../TASKS.md), frozen experiment metadata, and the primary sources
 linked below. The initial assessment changed no production code, configuration,
 checkpoint, experiment artifact, or running job. **The user subsequently approved
-implementation of AUD-001 and subsequently AUD-002.** Their corrections and
-verification are recorded below; all other findings remain pending approval. Commit SHA cells intentionally
-remain empty: no remediation commit has been made. The checkout SHA above
-identifies the assessment baseline, not a remediation commit.
+implementation of AUD-001 and subsequently AUD-002, followed by AUD-003 through
+AUD-005 in that order.** AUD-003 through AUD-005 are now implemented. Earlier
+implementation-time statuses below predate their commit in `d6174e7`; the current
+AUD-003 through AUD-005 work remains uncommitted and their Commit SHA cells remain empty. The
+checkout SHA above identifies the assessment baseline, not a remediation commit.
 
 The original audit covered a dirty `debugging` checkout based on
 `f1c8253fd4b6a62423f3914aa293bc313317717f`. Its complete dirty diff was not
@@ -46,16 +47,17 @@ Priorities describe execution order and claim restrictions, not new severity
 ratings. **P1:** resolve before the affected scientific claim or training path
 is used. **P2:** scoped infrastructure correction or verification. **P3:**
 documentation or investigation; no immediate numerical change justified.
-Only AUD-001 and AUD-002 implementation has been authorized. Detailed corrections and
-regression requirements follow the register.
+Implementation through AUD-005 has been authorized and completed for review.
+Detailed corrections and regression requirements follow
+the register.
 
 | Finding ID | Assessment | Priority | Proposed correction | Required regression tests | Current status | Commit SHA |
 | --- | --- | --- | --- | --- | --- | --- |
 | AUD-001 | Confirmed attack-derivative limitation; intentional training detach | P1 | Explicit, output-equivalent attack gradient policy; measure strength | Directional derivatives, forward/state equality, real development comparison | Restored to main checkout after accidental discard; CPU verified; uncommitted; frozen-checkpoint strength impact unmeasured | |
 | AUD-002 | Confirmed conditional checkpoint bug | P1 before restoring early stopping is enabled | Separate coherent latest state from best inference weights | Early-stop checkpoint and next-update equivalence | Implemented; CPU and two-rank Gloo verified; uncommitted | |
-| AUD-003 | Confirmed silent configuration loss | P2; before new configuration-dependent experiments | Reject unsupported options; record effective settings | Invalid-key failures and valid option round trips | Reproduced; fix awaiting approval | |
-| AUD-004 | Confirmed subset identity/loading mismatch | P2 | Resolve nested selection without expanding its population | Direct/subset/nested loading and chronological identity | Confirmed by current serializer/loader; awaiting approval | |
-| AUD-005 | Confirmed generic DDP evaluation duplication | P2 | Count each evaluation sample once with safe synchronization | Two-rank versus single-rank metrics and population | Reproduced sampler behavior; DDP integration pending | |
+| AUD-003 | Confirmed silent configuration loss | P2; before new configuration-dependent experiments | Reject unsupported options; record effective settings | Invalid-key failures and valid option round trips | Implemented; CPU and YAML/CLI regressions passed; uncommitted | |
+| AUD-004 | Confirmed subset identity/loading mismatch | P2 | Resolve nested selection without expanding its population | Direct/subset/nested loading and chronological identity | Implemented; CPU checkpoint, population, temporal and video regressions passed; uncommitted | |
+| AUD-005 | Confirmed generic DDP evaluation duplication | P2 | Count each evaluation sample once with safe synchronization | Two-rank versus single-rank metrics and population | Implemented; CPU and two-rank Gloo regressions passed; uncommitted | |
 | AUD-006 | Plausible but unverified calibration discrepancy; current rule intentional | P3 investigation | Establish coordinate convention before any versioned change | Raster landmarks through the full projection chain | Unverified on actual calibration; awaiting investigation approval | |
 | AUD-007 | Intentional choice following official code rather than paper sum | P3 | Document source conflict; preserve mean | Existing separate-softmax/fixed-mean oracle | Assessed; no numerical fix proposed | |
 | AUD-008 | Intentional architecture and experiment variants | P3 | Clarify historical defaults versus frozen experiment | Contract/configuration and geometry invariants | Assessed; no architecture change proposed | |
@@ -318,6 +320,74 @@ YAML list-to-tuple conversion, legitimate wrapper/parameter-group metadata, and
 constructors accepting validated extra options. Check resolved metadata matches
 the constructed objects. Reject invalid settings before expensive startup.
 
+#### Implementation and verification — 2026-10-23
+
+Implemented on `debugging`, starting from
+`725520c34c2296cc9928f10f7b93bd79ab596830`. No commit was created.
+
+- Removed signature-based filtering from all five component factories in
+  `src/utils/get_config.py`. Options reach the owning constructor unchanged,
+  apart from the existing optimizer beta list-to-tuple conversion. Constructor
+  `TypeError` becomes a contextual `ValueError`, retaining the original cause
+  and identifying the component, registry name, kwargs location, and callback
+  index where applicable. Inherited constructors and validated `**kwargs`
+  forwarding remain supported. Requested optimizer mappings are not mutated.
+- `build_train_config` now rejects unknown training fields rather than dropping
+  them. Reviewed `scripts/train.py` and `BEVFormerExperiment.load`: that entry
+  point already uses strict dataclass construction and keeps orchestration
+  settings in separate sections; no script changes were needed.
+- Added the resolved optimizer class and parameter-group options, excluding
+  parameter tensors, to BEVFormer `environment.json`. This records defaults,
+  beta values, effective group learning rates and scheduler-initialized values
+  alongside the existing requested configuration. `resume_environment.json`
+  records restored groups after checkpoint loading. Original run snapshots and
+  the checkpoint comparison contract are unchanged. Generic trainer checkpoints
+  already retain effective groups in `optimizer_state_dict`; no new generic
+  logging format was introduced.
+
+Regression evidence in `tests/test_trainer.py`:
+
+- All six invalid-option cases failed before the correction because no exception
+  was raised: loss, optimizer, wrapper, scheduler, callback, and train fields.
+  The supported wrapper forwarding case also failed because `eps=1e-6` was
+  silently replaced with AdamW's `1e-8` default. The metadata regression failed
+  with missing `optimizer` metadata. All eight focused cases pass after the fix.
+- Valid-option coverage checks inherited loss construction, beta conversion
+  without input mutation, parameter-group LR multipliers, wrapper forwarding and
+  downstream typo rejection, scheduler behavior, callbacks and train fields.
+  The metadata test checks requested versus effective settings, optimizer
+  defaults, resumed learning rates and preservation of the original snapshot.
+
+Commands used with `PYTHONPATH=.`, `CUDA_VISIBLE_DEVICES=''`,
+`PYTHONDONTWRITEBYTECODE=1`, `OMP_NUM_THREADS=2`, `MKL_NUM_THREADS=2`, and
+`MPLCONFIGDIR=/tmp/ipaai-aud003-mpl`:
+
+```bash
+venv/bin/python -m pytest -q -p no:cacheprovider tests/test_trainer.py \
+  -k 'config_factories or optimizer_metadata_records' --tb=short --show-capture=no
+# 8 passed, 65 deselected
+venv/bin/python -m pytest -q -p no:cacheprovider tests/test_trainer.py \
+  -k 'not ddp and not cli and not download' --tb=short --show-capture=no
+# 63 passed, 5 skipped, 5 deselected
+venv/bin/python -m pytest -q -p no:cacheprovider \
+  tests/test_trainer.py::test_training_yaml_validation_and_cli --tb=short --show-capture=no
+# 1 passed
+```
+
+The focused tests are included in the broader selection: **64 distinct tests
+passed**, five CUDA tests skipped. No distributed or GPU execution was needed
+for this factory/metadata correction. `git diff --check` passed.
+
+**Limits.** Nested constructor options are validated during component
+construction, before training updates; `--check-config` still checks experiment
+schemas without instantiating components. It is not a full constructor preflight
+before model/data loading. Custom constructors accepting `**kwargs` remain
+responsible for validating their own supported extensions; the factories no
+longer discard them. Historical artifacts were not rewritten, and this change
+does not establish that the frozen baseline ever contained misspelled settings.
+AUD-004 and AUD-005 were unimplemented at this verification point; AUD-004's
+subsequent correction is recorded below. `AUDIT_REPORT.md` is unchanged.
+
 ### AUD-004 — Subset checkpoints cannot be loaded faithfully
 
 **Evidence and interpretation.** `_dataset_identity` in
@@ -341,6 +411,83 @@ invalid chronological order rather than silently sorting or expanding the data.
 subset, and nested-subset identities; exact token/order equality; empty or
 out-of-range selections; gaps, duplicates and reversed order; informative
 rejection where unsupported. Verify consumers see the selected population.
+
+#### Implementation and verification — 2026-10-23
+
+Implemented after AUD-003 in the same working tree; no commit was created.
+
+- Added `NuScenesDataset.from_identity` in the existing dataset module. It
+  resolves nested subset indices from the innermost parent outward, checks each
+  parent's bounds and preserves Python's valid negative-index semantics. It
+  verifies the saved base population/order, length and target-filtering policy
+  against the installed data before selecting samples.
+- Existing identities do not record `split`. The loader identifies the base
+  split from the first saved sample's scene membership, then verifies the entire
+  reconstructed token sequence. This supports diagnostic validation subsets of
+  training data without changing checkpoint serialization or resume contracts.
+  Legacy direct manifest-only identities retain their validation-split behavior;
+  subsets require saved base tokens so their indices have verifiable meaning.
+- The returned dataset exposes exactly the selected tokens in saved order and
+  keeps camera/LiDAR metadata, the original manifest, and original previous-frame
+  links. It does not sort or expand the selected population. Duplicate samples,
+  empty selections, invalid indices, decreasing timestamps, scene revisits and
+  unsupported identities fail descriptively. Gaps remain valid and reset BEV.
+- `load_bevformer_inference` uses this reconstruction before model construction.
+  Video scene selection now considers only represented scenes, including those
+  from a training-split diagnostic. This prevents the default scene choice from
+  selecting an absent scene from the base manifest.
+- Frozen attack experiment creation explicitly rejects subset identities: its
+  existing contract requires the complete 700/150-scene baseline. Supporting
+  subset diagnostic inference does not redefine that experiment population.
+
+Regression evidence:
+
+- Before the correction, three actual `BEVFormerTrainer.save_checkpoint` to
+  `load_bevformer_inference` cases failed with `KeyError: 'manifest'`: simple
+  subsets, nested subsets and a training-split subset. The direct case passed.
+  All four now pass with exact token/order, image, sensor-path and previous-link
+  comparisons. These use small real models and synthetic on-disk nuScenes
+  fixtures; they are checkpoint round trips, not detector training experiments.
+- Tests verify nested parent bounds, valid negative indices, malformed or
+  mismatched identities, invalid chronological selections, actual temporal input
+  carry/reset behavior and reset-output equality. A real MP4 export checks the
+  represented training-split scene. The existing full-dataset inference and
+  two video layouts remain covered. Frozen-experiment tests reject both training
+  and validation subset identities before writing artifacts.
+
+Commands used with `PYTHONPATH=.`, `CUDA_VISIBLE_DEVICES=''`,
+`PYTHONDONTWRITEBYTECODE=1`, `OMP_NUM_THREADS=2`, `MKL_NUM_THREADS=2`, and
+`MPLCONFIGDIR=/tmp/ipaai-aud004-mpl`:
+
+```bash
+venv/bin/python -m pytest -q -p no:cacheprovider \
+  tests/test_datasets.py tests/test_adversarial.py \
+  -k 'inference_checkpoint_preserves_subset or inference_identity or shared_inference_loader or freezing_rejects_wrong_baseline' \
+  --tb=short --show-capture=no
+# 13 passed, 138 deselected
+venv/bin/python -m pytest -q -p no:cacheprovider \
+  tests/test_datasets.py tests/test_trainer.py tests/test_adversarial.py \
+  -k 'not ddp and not cli and not download' --tb=short --show-capture=no
+# 204 passed, 5 skipped, 15 deselected
+venv/bin/python -m pytest -q -p no:cacheprovider \
+  tests/test_datasets.py::test_video_evaluation_cli_uses_checkpoint_and_exports_synchronized_frames \
+  --tb=short --show-capture=no
+# 2 passed
+```
+
+The focused selection is included in the broader run: **206 distinct tests
+passed**, five CUDA tests skipped. `git diff --check` passed. No GPU, distributed
+job or real-data corpus was run; no checkpoint or historical artifact was
+rewritten. `AUDIT_REPORT.md` is unchanged. AUD-005 was unimplemented at this
+verification point; its subsequent correction is recorded below.
+
+**Limits.** The loader still constructs and validates the base split before
+selecting its subset, so all base-split keyframe files must be installed.
+Nonchronological subsets are rejected rather than silently reordered, including
+when a trainer previously sorted them during validation. The source dataset's
+manifest and metadata remain available; `sample_tokens` and `len(dataset)` define
+the selected population. The post-remediation checkpoint/attack-validation and
+regeneration sequence is recorded in `TASKS.md`; no experiment was launched.
 
 ### AUD-005 — Padded generic distributed evaluation
 
@@ -367,6 +514,72 @@ predictions with single-process evaluation. Include a nondivisible dataset,
 fewer observations than ranks, deliberately unequal sample losses, and a model
 with buffers. Assert termination and exact population equality, not only a
 numerically convenient constant metric.
+
+#### Implementation and verification — 2026-10-23
+
+Implemented after AUD-004 in the same working tree; no commit was created.
+
+- The generic trainer now assigns every validation/test sample to rank zero in
+  dataset order, with empty evaluation samplers on other ranks. Its existing
+  distributed training sampler is unchanged. This preserves single-process
+  batching and metric-call behavior without padding or dropping observations.
+- Before each generic evaluation pass, all ranks synchronize parameters and
+  buffers from rank zero. Evaluation calls the unwrapped model, avoiding DDP
+  forward buffer collectives when the other ranks have no evaluation batches.
+  Existing scalar reductions deliver identical global metrics to every rank.
+- Prediction collection excludes empty-rank arrays when concatenating. Rank
+  zero returns the full ordered population; other ranks return empty arrays.
+  An entirely empty evaluation dataset retains the existing zero-metric/empty
+  array behavior. These semantics are documented in the generic trainer API.
+- `BEVFormerTrainer` already overrides sampling and evaluation; its execution
+  path was not changed. No model, loss, checkpoint or experiment setting changed.
+  The generic trainer's existing CRLF line endings were preserved.
+
+Regression evidence in `tests/test_trainer.py`:
+
+- The new test compares actual two-rank CPU/Gloo evaluation with a single-process
+  reference for three samples, one sample, and an empty evaluation dataset.
+  It compares validation/test loss and metrics, exact metric inputs, target and
+  prediction arrays, population counts and order, and rank-specific return values.
+  The model has a registered buffer initialized differently on the two ranks;
+  evaluation synchronizes it. Validation restores training mode, and a subsequent
+  DDP backward/update verifies synchronized parameters and continued training.
+- Before the fix, the three-sample case reported **38.25** loss and **5.75**
+  mean absolute error instead of **29.6666666667** and **5.0**. Prediction
+  collection also duplicated observations for both the three-sample and
+  one-sample populations. The corrected integration test passes.
+- The sandbox initially blocked Gloo initialization with
+  `Cannot resolve 127.0.0.1 to a (local) address`. That was an environment failure
+  before evaluation, not the defect reproduction. CPU/Gloo checks were rerun
+  outside the sandbox with local sockets available; no GPUs were used.
+
+Commands used with `PYTHONPATH=.`, `CUDA_VISIBLE_DEVICES=''`,
+`PYTHONDONTWRITEBYTECODE=1`, `OMP_NUM_THREADS=2`, `MKL_NUM_THREADS=2`, and
+`MPLCONFIGDIR=/tmp/ipaai-aud005-mpl`:
+
+```bash
+venv/bin/python -m pytest -q -p no:cacheprovider \
+  tests/test_trainer.py::test_generic_ddp_evaluation_matches_single_process \
+  --tb=short --show-capture=no
+# 1 passed after correction; included in the distributed selection below
+venv/bin/python -m pytest -q -p no:cacheprovider tests/test_trainer.py \
+  -k 'not ddp and not cli and not download' --tb=short --show-capture=no
+# 63 passed, 5 skipped, 6 deselected
+venv/bin/python -m pytest -q -p no:cacheprovider tests/test_trainer.py \
+  -k 'generic_ddp or (ddp and gloo)' --tb=short --show-capture=no
+# 3 passed, 71 deselected
+```
+
+**66 distinct tests passed**, including the existing two-rank BEVFormer update,
+validation, checkpoint and resume checks. Five CUDA tests were skipped; NCCL
+was not exercised. `git -c core.whitespace=cr-at-eol diff --check` passed.
+`AUDIT_REPORT.md` and historical artifacts are unchanged.
+
+**Tradeoff.** Generic evaluation now runs on one rank, so it does not gain
+multi-rank inference throughput. All ranks must still participate in evaluation
+for synchronization and reductions. Previously affected generic distributed
+reports need evaluation again to correct their metrics; no evidence identifies
+the frozen BEVFormer reports as affected by this finding.
 
 ### AUD-006 — Resize and pixel-center conventions
 

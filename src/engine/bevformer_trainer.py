@@ -221,7 +221,17 @@ class BEVFormerTrainer(Trainer):
             'device': str(self.device),
             'world_size': self.world_size,
             'effective_batch_size': self.batch_size * self.train_config.gradient_accumulation_steps * self.world_size,
-            'backbone_initialization': self.model_module.image_encoder.backbone.initialization
+            'backbone_initialization': self.model_module.image_encoder.backbone.initialization,
+            'optimizer': {
+                'class': f'{type(self.optimizer).__module__}.{type(self.optimizer).__qualname__}',
+                'param_groups': [
+                    {
+                        key: value.detach().cpu().tolist() if isinstance(value, Tensor) else value
+                        for key, value in group.items() if key != 'params'
+                    }
+                    for group in self.optimizer.param_groups
+                ]
+            }
         })
         self._metadata_written = True
 

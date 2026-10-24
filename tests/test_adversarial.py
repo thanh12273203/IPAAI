@@ -191,7 +191,10 @@ def test_frozen_experiment_rejects_changed_provenance(
         load_adversarial_experiment(scenes_path, source_path)
 
 
-@pytest.mark.parametrize('mutation', ['epoch', 'partial_epoch', 'bare_weights', 'wrong_split'])
+@pytest.mark.parametrize(
+    'mutation',
+    ['epoch', 'partial_epoch', 'bare_weights', 'wrong_split', 'train_subset', 'validation_subset']
+)
 def test_freezing_rejects_wrong_baseline_without_writing(
     baseline_checkpoint: Path,
     tmp_path: Path,
@@ -204,11 +207,15 @@ def test_freezing_rejects_wrong_baseline_without_writing(
         checkpoint['batch_offset'] = 1
     elif mutation == 'bare_weights':
         checkpoint = checkpoint['model_state_dict']
+    elif mutation in ('train_subset', 'validation_subset'):
+        name = 'train_dataset' if mutation == 'train_subset' else 'val_dataset'
+        checkpoint['contract'][name] = {'dataset': checkpoint['contract'][name], 'indices': [0]}
     else:
         checkpoint['contract']['val_dataset']['manifest']['dataset_version'] = 'v1.0-mini'
 
     torch.save(checkpoint, baseline_checkpoint)
-    with pytest.raises(ValueError):
+    message = 'complete datasets' if mutation in ('train_subset', 'validation_subset') else None
+    with pytest.raises(ValueError, match=message):
         freeze_adversarial_experiment(baseline_checkpoint, tmp_path / 'scenes.json', tmp_path / 'source.json')
 
     assert not (tmp_path / 'scenes.json').exists()

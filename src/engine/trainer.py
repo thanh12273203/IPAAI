@@ -14,18 +14,19 @@ import torch
 import torch.nn.functional as F
 from torch import nn, Tensor
 from torch.distributed import (
-    is_available,
-    is_initialized,
-    get_rank,
-    get_world_size,
+    ReduceOp,
     all_gather,
     all_gather_object,
     all_reduce,
-    ReduceOp
+    broadcast,
+    get_rank,
+    get_world_size,
+    is_available,
+    is_initialized
 )
 from torch.nn.parallel import DistributedDataParallel as DDP
 from torch.optim.lr_scheduler import ReduceLROnPlateau
-from torch.utils.data import Dataset, DataLoader
+from torch.utils.data import DataLoader, Dataset, Sampler, SequentialSampler
 from torch.utils.data.distributed import DistributedSampler
 
 from ..configs import TrainConfig
@@ -47,6 +48,12 @@ from ..utils import (
 class Trainer:
     """
     Base class for training models.
+
+    Notes
+    -----
+    Under DDP, generic validation and test evaluation run once on rank zero
+    using the unwrapped model. All ranks must participate to synchronize model
+    state and reduce metrics. Training retains distributed sampling.
     """
 
     def __init__(
@@ -355,16 +362,19 @@ class Trainer:
     def _build_criterion(self, config: Dict) -> nn.Module:
         return get_loss_from_config(config, LOSS_REGISTRY)
 
-    def _build_sampler(self, dataset: Optional[Dataset], shuffle: bool) -> Optional[DistributedSampler]:
+    def _build_sampler(self, dataset: Optional[Dataset], shuffle: bool) -> Optional[Sampler[int]]:
         if dataset is None or not self._is_distributed:
             return None
+
+        if not shuffle:
+            return SequentialSampler(dataset if self.rank == 0 else ())
 
         return DistributedSampler(dataset, shuffle=shuffle)
 
     def _build_dataloader(
         self,
         dataset: Dataset,
-        sampler: Optional[DistributedSampler],
+        sampler: Optional[Sampler[int]],
         shuffle: bool
     ) -> DataLoader:
         return DataLoader(
@@ -603,16 +613,29 @@ class Trainer:
             'metric': float(reduced_tensor[1].item()) / count
         }
 
+    @torch.no_grad()
+    def _evaluation_model(self) -> nn.Module:
+        model = self.model_module
+        if self._is_distributed:
+            for parameter in model.parameters():
+                broadcast(parameter, src=0)
+
+            for buffer in model.buffers():
+                broadcast(buffer, src=0)
+
+        return model
+
     def _run_validation_loop(self) -> Dict[str, float]:
         training = self.model.training
         self.model.eval()
         epoch_state = self._init_epoch_state()
         try:
+            model = self._evaluation_model()
             with torch.no_grad():
                 for batch in self.val_loader:
                     X_val, y_val = self._move_batch_to_device(batch)
 
-                    outputs_val = self.model(X_val)
+                    outputs_val = model(X_val)
                     loss_val = self.criterion(outputs_val, y_val)
                     batch_metric = (
                         float(self.metric(outputs_val, y_val))
@@ -981,12 +1004,15 @@ class Trainer:
         Returns
         -------
         Tuple[float, float, np.ndarray, np.ndarray]
-            Mean loss, mean metric, collected targets, and predictions.
+            Mean loss, mean metric, collected targets, and predictions. Under
+            DDP, all ranks receive global metrics; only rank zero returns the
+            full prediction arrays, while other ranks return empty arrays.
         """
         if self.test_loader is None:
             raise ValueError("Test dataset is not provided.")
 
         self.model.eval()
+        model = self._evaluation_model()
         loss_sum = 0.0
         metric_sum = 0.0
         count = 0
@@ -996,7 +1022,7 @@ class Trainer:
         for batch in self.test_loader:
             X_test, y_test = self._move_batch_to_device(batch)
 
-            outputs = self.model(X_test)
+            outputs = model(X_test)
             batch_loss = self.criterion(outputs, y_test)
             bsz = y_test.size(0)
             loss_sum += float(batch_loss.item()) * bsz
@@ -1057,8 +1083,10 @@ class Trainer:
             all_gather_object(gathered_pred, local_pred)
 
             if self.rank == 0:
-                y_true = np.concatenate(gathered_true, axis=0) if gathered_true else np.empty((0,))
-                y_pred = np.concatenate(gathered_pred, axis=0) if gathered_pred else np.empty((0,))
+                populated_true = [values for values in gathered_true if len(values)]
+                populated_pred = [values for values in gathered_pred if len(values)]
+                y_true = np.concatenate(populated_true, axis=0) if populated_true else np.empty((0,))
+                y_pred = np.concatenate(populated_pred, axis=0) if populated_pred else np.empty((0,))
             else:
                 y_true = local_true
                 y_pred = local_pred

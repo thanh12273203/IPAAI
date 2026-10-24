@@ -215,6 +215,127 @@ class NuScenesDataset(Dataset):
     def __len__(self) -> int:
         return len(self.sample_tokens)
 
+    @classmethod
+    def from_identity(
+        cls,
+        identity: Dict,
+        dataroot: Union[str, Path],
+        image_transform: Optional[Callable[[Tensor, Tensor], Tuple[Tensor, Tensor]]] = None,
+        filter_empty_boxes: bool = True
+    ) -> 'NuScenesDataset':
+        """
+        Reconstruct a checkpoint population for chronological current-frame inference.
+
+        Parameters
+        ----------
+        identity : Dict
+            Saved NuScenes dataset identity, optionally wrapped in nested subset
+            identities. Indices are applied from the innermost subset outward.
+        dataroot : str or Path
+            Installed dataset root; relocating files does not change the population.
+        image_transform : Callable, optional
+            Image and intrinsic preprocessing for inference.
+        filter_empty_boxes : bool
+            Target filtering from the checkpoint data configuration.
+
+        Returns
+        -------
+        NuScenesDataset
+            Dataset with exactly the selected `sample_tokens` in saved order.
+            Base metadata and original previous-sample links remain available.
+
+        Notes
+        -----
+        Empty selections, duplicate samples, decreasing scene timestamps and
+        scene revisits are rejected. Gaps are retained for temporal-state resets.
+        Legacy direct identities containing only a manifest use its validation
+        split. Full identities verify base tokens and can identify either split.
+        """
+        selections = []
+        while isinstance(identity, dict) and ('dataset' in identity or 'indices' in identity):
+            if set(identity) != {'dataset', 'indices'} or not isinstance(identity['indices'], list):
+                raise ValueError("Invalid subset dataset identity; require `dataset` and an `indices` list.")
+
+            selections.append(identity['indices'])
+            identity = identity['dataset']
+
+        if not isinstance(identity, dict) or not isinstance(identity.get('manifest'), dict):
+            raise ValueError("Inference requires a NuScenes dataset identity with a saved `manifest`.")
+        if identity.get('type', 'NuScenesDataset') != 'NuScenesDataset':
+            raise ValueError("Unsupported inference dataset type; expected `NuScenesDataset`.")
+        if identity.get('filter_empty_boxes', filter_empty_boxes) != filter_empty_boxes:
+            raise ValueError("Saved dataset filtering differs from the checkpoint data configuration.")
+
+        manifest = SceneSplitManifest.from_dict(identity['manifest'])
+        saved_tokens = identity.get('sample_tokens')
+        if selections and saved_tokens is None:
+            raise ValueError("Subset inference requires saved base `sample_tokens` to verify index meaning.")
+
+        split = 'validation'
+        if saved_tokens is not None:
+            if (
+                not isinstance(saved_tokens, list)
+                or not saved_tokens
+                or any(not isinstance(token, str) for token in saved_tokens)
+            ):
+                raise ValueError("Saved base `sample_tokens` must be a nonempty list of strings.")
+
+            samples_path = Path(dataroot) / manifest.dataset_version / 'sample.json'
+            first = next(
+                (record for record in iter_metadata_records(samples_path) if record['token'] == saved_tokens[0]),
+                None
+            )
+            if first is None:
+                raise ValueError("Saved base sample token is absent from the installed dataset.")
+            if first['scene_token'] in {scene.token for scene in manifest.train_scenes}:
+                split = 'train'
+            elif first['scene_token'] not in {scene.token for scene in manifest.validation_scenes}:
+                raise ValueError("Saved base sample belongs to neither manifest split.")
+
+        dataset = cls(
+            dataroot,
+            manifest,
+            split=split,
+            history_frames=0,
+            image_transform=image_transform,
+            filter_empty_boxes=filter_empty_boxes
+        )
+        if saved_tokens is not None and saved_tokens != dataset.sample_tokens:
+            raise ValueError("Installed base sample population or order differs from the checkpoint.")
+        if 'length' in identity and identity['length'] != len(dataset):
+            raise ValueError("Installed base dataset length differs from the checkpoint.")
+
+        tokens = dataset.sample_tokens
+        for indices in reversed(selections):
+            if any(type(index) is not int or not -len(tokens) <= index < len(tokens) for index in indices):
+                raise ValueError("Subset indices must be integers within their immediate parent dataset bounds.")
+
+            tokens = [tokens[index] for index in indices]
+
+        if not tokens:
+            raise ValueError("Inference requires a nonempty selected sample population.")
+        if len(set(tokens)) != len(tokens):
+            raise ValueError("Chronological inference cannot contain duplicate samples.")
+
+        visited = set()
+        previous_scene, previous_timestamp = None, None
+        for token in tokens:
+            sample = dataset.samples[token]
+            scene, timestamp = sample['scene_token'], sample['timestamp']
+            if scene != previous_scene:
+                if scene in visited:
+                    raise ValueError("Chronological inference cannot revisit a completed scene.")
+
+                visited.add(scene)
+            elif timestamp <= previous_timestamp:
+                raise ValueError("Chronological inference requires strictly increasing scene timestamps.")
+
+            previous_scene, previous_timestamp = scene, timestamp
+
+        # This is a freshly loaded dataset, so selecting tokens does not mutate a caller's base.
+        dataset.sample_tokens = list(tokens)
+        return dataset
+
     def __getitem__(self, index: int) -> NuScenesSample:
         """
         Load a target keyframe and masked same-scene history.

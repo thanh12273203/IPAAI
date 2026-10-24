@@ -31,12 +31,89 @@ from src.engine import BEVFormerTrainer, Trainer, run_overfit, select_overfit_sa
 from src.engine.temporal import temporal_detection_forward
 from src.loss import DetectionLoss
 from src.models import BEVFormer
-from src.utils import set_seed
+from src.optim import OPTIM_REGISTRY, SCHEDULER_REGISTRY
+from src.utils import (
+    CALLBACK_REGISTRY,
+    build_train_config,
+    get_callbacks_from_config,
+    get_loss_from_config,
+    get_optim_from_config,
+    get_optim_wrapper_from_config,
+    get_scheduler_from_config,
+    set_seed
+)
 from src.utils.data import CAMERA_CHANNELS, move_batch_to_device
 from src.contracts import BEVBatch
 
 
 # Trainer
+
+@pytest.mark.parametrize('component', ['loss', 'optimizer', 'optimizer_wrapper', 'scheduler', 'callbacks', 'train'])
+def test_config_factories_reject_unknown_options(component: str) -> None:
+    model = nn.Linear(2, 1)
+    optimizer = torch.optim.AdamW(model.parameters())
+    with pytest.raises(ValueError, match=rf"{component}.*(weight_decya|reducton|gama|patence|num_epohs)"):
+        if component == 'loss':
+            get_loss_from_config({'name': 'mse', 'kwargs': {'reducton': 'sum'}}, {'mse': nn.MSELoss})
+        elif component == 'optimizer':
+            get_optim_from_config({'name': 'adamw', 'kwargs': {'weight_decya': 0.2}}, OPTIM_REGISTRY, model)
+        elif component == 'optimizer_wrapper':
+            get_optim_wrapper_from_config(
+                {'name': 'wrapper', 'kwargs': {'weight_decya': 0.2}},
+                {'wrapper': lambda optimizer: optimizer},
+                optimizer
+            )
+        elif component == 'scheduler':
+            get_scheduler_from_config(
+                {'name': 'exponential_lr', 'kwargs': {'gamma': 0.9, 'gama': 0.5}},
+                SCHEDULER_REGISTRY,
+                optimizer
+            )
+        elif component == 'callbacks':
+            get_callbacks_from_config([{'name': 'early_stopping', 'kwargs': {'patence': 2}}], CALLBACK_REGISTRY)
+        else:
+            build_train_config({'num_epohs': 2})
+
+
+def test_config_factories_preserve_supported_options() -> None:
+    class InheritedLoss(nn.MSELoss):
+        pass
+
+    def wrapper(optimizer: torch.optim.Optimizer, **kwargs: Any) -> torch.optim.Optimizer:
+        return torch.optim.AdamW(optimizer.param_groups, **kwargs)
+
+    model = nn.Sequential(nn.Linear(2, 2), nn.Linear(2, 1))
+    config = {
+        'name': 'adamw',
+        'kwargs': {'lr': 0.02, 'betas': [0.8, 0.95], 'weight_decay': 0.2},
+        'paramwise_lr': {'0': 0.1}
+    }
+    optimizer = get_optim_from_config(config, OPTIM_REGISTRY, model)
+    assert [group['lr'] for group in optimizer.param_groups] == pytest.approx([0.02, 0.002])
+    assert all(group['betas'] == (0.8, 0.95) and group['weight_decay'] == 0.2 for group in optimizer.param_groups)
+    assert config['kwargs']['betas'] == [0.8, 0.95]
+    wrapped = get_optim_wrapper_from_config(
+        {'name': 'wrapper', 'kwargs': {'eps': 1e-6}},
+        {'wrapper': wrapper},
+        optimizer
+    )
+    assert wrapped.defaults['eps'] == 1e-6
+    with pytest.raises(ValueError, match='optimizer_wrapper.*epz'):
+        get_optim_wrapper_from_config({'name': 'wrapper', 'kwargs': {'epz': 1e-6}}, {'wrapper': wrapper}, optimizer)
+
+    criterion = get_loss_from_config({'name': 'inherited', 'kwargs': {'reduction': 'sum'}}, {'inherited': InheritedLoss})
+    assert criterion(torch.ones(2), torch.zeros(2)).item() == 2
+    scheduler = get_scheduler_from_config(
+        {'name': 'exponential_lr', 'kwargs': {'gamma': 0.5}},
+        SCHEDULER_REGISTRY,
+        optimizer
+    )
+    optimizer.step()
+    scheduler.step()
+    assert scheduler.get_last_lr() == pytest.approx([0.01, 0.001])
+    callbacks = get_callbacks_from_config([{'name': 'early_stopping', 'kwargs': {'patience': 7}}], CALLBACK_REGISTRY)
+    assert callbacks[0].patience == 7
+    assert build_train_config({'num_epochs': 3}).num_epochs == 3
 
 def _dataset() -> TensorDataset:
     features = torch.tensor(
@@ -633,6 +710,46 @@ def test_resume_metadata_uses_restored_run_and_backbone(tmp_path: Path) -> None:
     modified = environment_path.stat().st_mtime_ns
     resumed.write_run_metadata()
     assert environment_path.stat().st_mtime_ns == modified
+
+
+def test_optimizer_metadata_records_effective_groups_and_resume(tmp_path: Path) -> None:
+    options = {
+        'optimizer': {
+            'name': 'adamw',
+            'kwargs': {'lr': 0.02, 'betas': [0.8, 0.95]},
+            'paramwise_lr': {'weight': 0.1}
+        },
+        'scheduler': {'name': 'exponential_lr', 'kwargs': {'gamma': 0.5}},
+        'scheduler_interval': 'optimizer_step'
+    }
+    def make_trainer() -> AnalyticTrainer:
+        return AnalyticTrainer(
+            ScalarDetector(),
+            TemporalSamples(),
+            TemporalSamples(),
+            DataConfig(history_frames=1, image_size=(32, 32)),
+            config=replace(_bevformer_config(tmp_path), **options),
+            device='cpu'
+        )
+
+    trainer = make_trainer()
+    trainer.write_run_metadata()
+    requested = json.loads((trainer.run_dir / 'config.json').read_text())['train']['optimizer']
+    assert requested == options['optimizer']
+    original_environment = (trainer.run_dir / 'environment.json').read_bytes()
+    initial = json.loads(original_environment)['optimizer']
+    assert initial['class'] == 'torch.optim.adamw.AdamW'
+    assert initial['param_groups'][0]['lr'] == pytest.approx(0.002)
+    assert initial['param_groups'][0]['weight_decay'] == 0.01
+    assert initial['param_groups'][0]['betas'] == [0.8, 0.95]
+    trainer.train()
+    resumed = make_trainer()
+    resumed.load_checkpoint(trainer.checkpoint_path)
+    environment = json.loads((resumed.run_dir / 'resume_environment.json').read_text())
+    groups = [{key: value for key, value in group.items() if key != 'params'} for group in resumed.optimizer.param_groups]
+    assert environment['optimizer']['param_groups'] == json.loads(json.dumps(groups))
+    assert groups[0]['lr'] < initial['param_groups'][0]['lr']
+    assert (resumed.run_dir / 'environment.json').read_bytes() == original_environment
 
 
 def test_partial_accumulation_is_mean_not_underweighted(tmp_path: Path) -> None:
@@ -1412,6 +1529,136 @@ class VariableVisibilitySamples(ImageSamples):
             sample['targets'] = {name: value[:0] for name, value in sample['targets'].items()}
 
         return sample
+
+
+class BufferedRegressor(nn.Module):
+    def __init__(self) -> None:
+        super().__init__()
+        self.weight = nn.Parameter(torch.tensor(2.))
+        self.register_buffer('offset', torch.tensor(2.))
+
+    def forward(self, values: Tensor) -> Tensor:
+        return values * self.weight + self.offset
+
+
+def _generic_evaluation_trainer(root: Path, count: int) -> Tuple[Trainer, List[Dict]]:
+    values = torch.arange(count, dtype=torch.float32).reshape(-1, 1)
+    targets = values.clone()
+    if count:
+        targets[0] = 10.
+
+    observed = []
+
+    def metric(outputs: Tensor, labels: Tensor) -> float:
+        observed.append({'outputs': outputs.tolist(), 'targets': labels.tolist()})
+        return (outputs - labels).abs().mean().item()
+
+    evaluation = TensorDataset(values, targets)
+    trainer = Trainer(
+        BufferedRegressor(),
+        TensorDataset(torch.arange(4, dtype=torch.float32).reshape(-1, 1), torch.zeros(4, 1)),
+        evaluation,
+        test_dataset=evaluation,
+        device=torch.device('cpu'),
+        metric=metric,
+        config=TrainConfig(
+            batch_size=2,
+            criterion={'name': 'mse_loss', 'kwargs': {}},
+            optimizer={'name': 'sgd', 'kwargs': {'lr': 0.01}},
+            logging_dir=str(root),
+            progress_bar=False,
+            save_best=False,
+            save_ckpt=False
+        )
+    )
+    return trainer, observed
+
+
+def _generic_evaluation_result(trainer: Trainer, observed: List[Dict]) -> Dict:
+    trainer.model.train()
+    validation = trainer._run_validation_loop()
+    assert trainer.model.training
+    validation_inputs = observed.copy()
+    observed.clear()
+    loss, metric, targets, predictions = trainer.evaluate('regression')
+    return {
+        'validation': validation,
+        'validation_inputs': validation_inputs,
+        'test_loss': loss,
+        'test_metric': metric,
+        'test_inputs': observed.copy(),
+        'targets': targets.tolist(),
+        'predictions': predictions.tolist()
+    }
+
+
+def _generic_evaluation_worker(rank: int, directory: str) -> None:
+    torch.set_num_threads(1)
+    root = Path(directory)
+    dist.init_process_group(
+        'gloo',
+        init_method=f'file://{root / "rendezvous"}',
+        rank=rank,
+        world_size=2,
+        timeout=timedelta(seconds=45)
+    )
+    try:
+        results = {}
+        for count in (3, 1, 0):
+            trainer, observed = _generic_evaluation_trainer(root / f'ddp-{count}', count)
+            # Rank-local training buffers can differ before evaluation.
+            trainer.model_module.offset.fill_(2. if rank == 0 else 99.)
+            results[str(count)] = _generic_evaluation_result(trainer, observed)
+            if count:
+                assert trainer.model_module.offset.item() == 2.
+
+            assert len(trainer.train_loader.sampler) == 2
+
+            # Evaluation must leave the distributed training path usable.
+            trainer.model.train()
+            features, labels = next(iter(trainer.train_loader))
+            trainer.optimizer.zero_grad()
+            trainer.criterion(trainer.model(features), labels).backward()
+            trainer.optimizer.step()
+            weights = [torch.zeros_like(trainer.model_module.weight) for _ in range(2)]
+            dist.all_gather(weights, trainer.model_module.weight.detach())
+            torch.testing.assert_close(weights[0], weights[1], rtol=0, atol=0)
+
+        (root / f'rank-{rank}.json').write_text(json.dumps(results), encoding='utf-8')
+    finally:
+        dist.destroy_process_group()
+
+
+def test_generic_ddp_evaluation_matches_single_process(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    expected = {}
+    for count in (3, 1, 0):
+        trainer, observed = _generic_evaluation_trainer(tmp_path / f'single-{count}', count)
+        expected[str(count)] = _generic_evaluation_result(trainer, observed)
+
+    context = mp.spawn(_generic_evaluation_worker, args=(str(tmp_path),), nprocs=2, join=False)
+    deadline = time.monotonic() + 75
+    try:
+        while not context.join(timeout=1):
+            if time.monotonic() > deadline:
+                pytest.fail("Generic distributed evaluation exceeded the test timeout.")
+    finally:
+        for process in context.processes:
+            if process.is_alive():
+                process.terminate()
+
+        for process in context.processes:
+            process.join(timeout=10)
+
+    primary = json.loads((tmp_path / 'rank-0.json').read_text())
+    secondary = json.loads((tmp_path / 'rank-1.json').read_text())
+    assert primary == expected
+    for count, reference in expected.items():
+        for name in ('validation', 'test_loss', 'test_metric'):
+            assert secondary[count][name] == reference[name]
+
+        for name in ('validation_inputs', 'test_inputs', 'targets', 'predictions'):
+            assert secondary[count][name] == []
 
 
 def _ddp_worker(rank: int, directory: str, backend: str, actual_model: bool) -> None:

@@ -14,10 +14,17 @@ from PIL import Image
 from nuscenes.utils.splits import create_splits_scenes
 
 import torch
-from torch.utils.data import Dataset
+from torch.utils.data import Dataset, Subset
 
-from src.configs import DataConfig, ModelConfig
-from src.engine import select_overfit_samples, select_overfit_scene
+from src.configs import BEVFormerTrainConfig, DataConfig, ModelConfig
+from src.engine import (
+    BEVFormerTrainer,
+    TemporalBEVState,
+    export_comparison_video,
+    load_bevformer_inference,
+    select_overfit_samples,
+    select_overfit_scene
+)
 from src.models import BEVFormer
 from src.utils.data import (
     CAMERA_CHANNELS,
@@ -1128,6 +1135,155 @@ def test_video_evaluation_cli_uses_checkpoint_and_exports_synchronized_frames(da
 
     repeated = subprocess.run(command, cwd=repo, env=environment, capture_output=True, text=True, timeout=30)
     assert repeated.returncode != 0 and "Output already exists" in repeated.stderr
+
+
+@pytest.mark.parametrize('selection', ['direct', 'subset', 'nested', 'training_split'])
+def test_inference_checkpoint_preserves_subset_population(
+    dataset_files: Tuple,
+    selection: str,
+    monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root, manifest, _ = dataset_files
+    monkeypatch.chdir(root)
+    manifest = replace(
+        manifest,
+        train_scenes=manifest.selected_scenes[2:],
+        validation_scenes=manifest.selected_scenes[:2],
+        validation_fraction=2 / 3
+    )
+    data = DataConfig(dataroot=str(root), image_size=(32, 32), history_frames=0)
+    base = NuScenesDataset(
+        root,
+        manifest,
+        split='train' if selection == 'training_split' else 'validation',
+        history_frames=0,
+        image_transform=ImagePreprocessor(data.image_size)
+    )
+    selected = base
+    indices = list(range(len(base)))
+    if selection == 'subset':
+        indices = [1, 3, 4, 6]
+        selected = Subset(base, indices)
+    elif selection == 'nested':
+        selected = Subset(Subset(base, [6, 3, 1, 4]), [2, 1, 3, 0])
+        indices = [1, 3, 4, 6]
+    elif selection == 'training_split':
+        selected = Subset(base, [-1])
+
+    model = BEVFormer(ModelConfig(
+        model_dim=16,
+        bev_shape=(4, 4),
+        num_object_queries=4,
+        num_encoder_layers=1,
+        num_decoder_layers=1,
+        ffn_dim=32,
+        decoder_ffn_dim=32
+    ))
+    trainer = BEVFormerTrainer(
+        model,
+        base,
+        selected,
+        data,
+        config=BEVFormerTrainConfig(logging_dir=str(root / 'logs'), precision='fp32', progress_bar=False),
+        device='cpu'
+    )
+    trainer.save_checkpoint()
+    inference = load_bevformer_inference(trainer.checkpoint_path)
+    expected_tokens = [base.sample_tokens[index] for index in indices]
+    assert inference.dataset.sample_tokens == expected_tokens
+    assert len(inference.dataset) == len(selected)
+    assert inference.dataset.split == base.split
+    assert inference.dataset.manifest == base.manifest
+    for index, token in enumerate(expected_tokens):
+        original = selected[index]
+        restored = inference.dataset[index]
+        assert restored['sample_token'] == token
+        assert restored['previous_sample_token'] == original['previous_sample_token']
+        assert restored['camera_paths'] == original['camera_paths']
+        assert restored['lidar_path'] == original['lidar_path']
+        torch.testing.assert_close(restored['images'], original['images'], rtol=0, atol=0)
+
+    # A skipped annotated frame must reset memory; adjacent selected frames carry it.
+    if selection in ('subset', 'nested'):
+        state = TemporalBEVState()
+        previous_inputs = []
+
+        def capture_previous(module: torch.nn.Module, args: Tuple, kwargs: Dict) -> None:
+            previous_inputs.append(kwargs['previous_bev'])
+
+        hook = inference.model.register_forward_pre_hook(capture_previous, with_kwargs=True)
+        with torch.no_grad():
+            for position, should_reset in enumerate([True, True, False, True]):
+                batch = bevformer_collate_fn([inference.dataset[position]], inference.data_config)
+                output = state.forward(inference.model, batch)
+                assert (previous_inputs[-1] is None) == should_reset
+                fresh = TemporalBEVState().forward(inference.model, batch)
+                if should_reset:
+                    torch.testing.assert_close(output['bev_features'], fresh['bev_features'], rtol=0, atol=0)
+
+                assert state.token == expected_tokens[position]
+
+        hook.remove()
+    elif selection == 'training_split':
+        video = export_comparison_video(trainer.checkpoint_path, root / 'selected.mp4', score_threshold=1.)
+        report = json.loads(video.with_suffix('.json').read_text())
+        assert [frame['sample_token'] for frame in report['frames']] == expected_tokens
+
+
+def test_inference_identity_rejects_invalid_selections(dataset_files: Tuple) -> None:
+    root, manifest, _ = dataset_files
+    base = NuScenesDataset(root, manifest, history_frames=0)
+    identity = {
+        'type': 'NuScenesDataset',
+        'manifest': manifest.to_dict(),
+        'sample_tokens': base.sample_tokens,
+        'length': len(base),
+        'filter_empty_boxes': True
+    }
+    cases = [
+        ([], 'nonempty'),
+        ([len(base)], 'bounds'),
+        ([-len(base) - 1], 'bounds'),
+        ([True], 'integers'),
+        ([0.5], 'integers'),
+        ([1, 1], 'duplicate'),
+        ([3, 1], 'timestamps'),
+        ([0, 5, 1], 'revisit')
+    ]
+    for indices, message in cases:
+        with pytest.raises(ValueError, match=message):
+            NuScenesDataset.from_identity({'dataset': identity, 'indices': indices}, root)
+
+    nested = {'dataset': {'dataset': identity, 'indices': [1, 3]}, 'indices': [2]}
+    with pytest.raises(ValueError, match='parent dataset bounds'):
+        NuScenesDataset.from_identity(nested, root)
+
+    assert base.sample_tokens == identity['sample_tokens']
+
+
+def test_inference_identity_rejects_changed_or_unsupported_base(dataset_files: Tuple) -> None:
+    root, manifest, _ = dataset_files
+    base = NuScenesDataset(root, manifest, history_frames=0)
+    identity = {
+        'type': 'NuScenesDataset',
+        'manifest': manifest.to_dict(),
+        'sample_tokens': base.sample_tokens,
+        'length': len(base),
+        'filter_empty_boxes': True
+    }
+    cases = [
+        ({**identity, 'type': 'OtherDataset'}, 'Unsupported'),
+        ({**identity, 'length': 1}, 'length'),
+        ({**identity, 'sample_tokens': list(reversed(base.sample_tokens))}, 'population or order'),
+        ({**identity, 'sample_tokens': ['missing-token']}, 'absent'),
+        ({**identity, 'filter_empty_boxes': False}, 'filtering'),
+        ({'type': 'TensorDataset', 'length': 1}, 'manifest'),
+        ({'dataset': identity}, 'subset dataset identity'),
+        ({'dataset': {'manifest': manifest.to_dict()}, 'indices': [0]}, 'saved base')
+    ]
+    for saved, message in cases:
+        with pytest.raises(ValueError, match=message):
+            NuScenesDataset.from_identity(saved, root)
 
 
 def test_shared_inference_loader_preserves_predictions_and_metric_threshold(dataset_files: Tuple) -> None:
