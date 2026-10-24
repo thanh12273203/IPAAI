@@ -1116,6 +1116,12 @@ including the clean input. Run the detector in evaluation mode with frozen
 parameters and BatchNorm statistics. Do not use an optimizer to update weights.
 Do not differentiate through the no-gradient prediction decoder.
 
+For corrected-gradient PGD and patch experiments, explicitly select
+`decoder_gradient_policy='full'` to retain current-frame decoder reference
+derivatives. This preserves forward values and frozen detector weights; previous
+BEV history remains detached. Keep `detached` for historical experiment
+compatibility, and use a new run identity when changing the policy.
+
 Record empty-target, ineffective-attack, and nonfinite-failure statuses explicitly.
 Keep scheduled samples in evaluation, including unsuccessful attacks; fail or
 clearly mark incomplete runs rather than silently dropping numerical failures.
@@ -1992,6 +1998,9 @@ ReturnType
   snapshots, manifest snapshots, environment records, and source provenance
   under `logs/`. Shared input configs and immutable run snapshots have different
   roles; retain run snapshots for reproducibility.
+- Do not store Python scripts, source-code backups, or bytecode under `logs/`.
+  Executable code belongs in `scripts/` or `src/`; use Git revisions and file
+  hashes in JSON provenance instead of copying Python runners into log folders.
 - Keep corresponding experiment names and run identifiers in both trees, and
   record the result directory in the run metadata. Resume from the run in
   `logs/`; do not mix resumable state into `outputs/`.

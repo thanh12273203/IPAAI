@@ -11,10 +11,14 @@ against the current implementation, [AGENTS.md](../../AGENTS.md),
 linked below. The initial assessment changed no production code, configuration,
 checkpoint, experiment artifact, or running job. **The user subsequently approved
 implementation of AUD-001 and subsequently AUD-002, followed by AUD-003 through
-AUD-005 in that order.** AUD-003 through AUD-005 are now implemented. Earlier
-implementation-time statuses below predate their commit in `d6174e7`; the current
-AUD-003 through AUD-005 work remains uncommitted and their Commit SHA cells remain empty. The
-checkout SHA above identifies the assessment baseline, not a remediation commit.
+AUD-005 in that order.** AUD-001/AUD-002 were committed in `d6174e7`, and
+AUD-003 through AUD-005 in `d883b3f`. Earlier implementation-time notes below
+describe their pre-commit verification. On 2026-10-23 the user authorized the
+clean-checkpoint gate, development-study freeze and resource benchmarks. These
+preparation changes remain uncommitted. The user subsequently authorized the
+initial calibration comparison, launched on 2026-10-24; longer schedules,
+confirmation and replacement-corpus generation remain pending. The checkout SHA above identifies the assessment
+baseline, not a remediation commit.
 
 The original audit covered a dirty `debugging` checkout based on
 `f1c8253fd4b6a62423f3914aa293bc313317717f`. Its complete dirty diff was not
@@ -53,18 +57,18 @@ the register.
 
 | Finding ID | Assessment | Priority | Proposed correction | Required regression tests | Current status | Commit SHA |
 | --- | --- | --- | --- | --- | --- | --- |
-| AUD-001 | Confirmed attack-derivative limitation; intentional training detach | P1 | Explicit, output-equivalent attack gradient policy; measure strength | Directional derivatives, forward/state equality, real development comparison | Restored to main checkout after accidental discard; CPU verified; uncommitted; frozen-checkpoint strength impact unmeasured | |
-| AUD-002 | Confirmed conditional checkpoint bug | P1 before restoring early stopping is enabled | Separate coherent latest state from best inference weights | Early-stop checkpoint and next-update equivalence | Implemented; CPU and two-rank Gloo verified; uncommitted | |
-| AUD-003 | Confirmed silent configuration loss | P2; before new configuration-dependent experiments | Reject unsupported options; record effective settings | Invalid-key failures and valid option round trips | Implemented; CPU and YAML/CLI regressions passed; uncommitted | |
-| AUD-004 | Confirmed subset identity/loading mismatch | P2 | Resolve nested selection without expanding its population | Direct/subset/nested loading and chronological identity | Implemented; CPU checkpoint, population, temporal and video regressions passed; uncommitted | |
-| AUD-005 | Confirmed generic DDP evaluation duplication | P2 | Count each evaluation sample once with safe synchronization | Two-rank versus single-rank metrics and population | Implemented; CPU and two-rank Gloo regressions passed; uncommitted | |
+| AUD-001 | Confirmed attack-derivative limitation; intentional training detach | P1 | Explicit, output-equivalent attack gradient policy; measure strength | Directional derivatives, forward/state equality, real development comparison | Implemented and CPU verified; real clean/gradient gate and benchmarks passed; initial calibration comparison complete; broader strength confirmation pending | `d6174e7` |
+| AUD-002 | Confirmed conditional checkpoint bug | P1 before restoring early stopping is enabled | Separate coherent latest state from best inference weights | Early-stop checkpoint and next-update equivalence | Implemented; CPU and two-rank Gloo verified | `d6174e7` |
+| AUD-003 | Confirmed silent configuration loss | P2; before new configuration-dependent experiments | Reject unsupported options; record effective settings | Invalid-key failures and valid option round trips | Implemented; CPU and YAML/CLI regressions passed | `d883b3f` |
+| AUD-004 | Confirmed subset identity/loading mismatch | P2 | Resolve nested selection without expanding its population | Direct/subset/nested loading and chronological identity | Implemented; CPU checkpoint, population, temporal and video regressions passed | `d883b3f` |
+| AUD-005 | Confirmed generic DDP evaluation duplication | P2 | Count each evaluation sample once with safe synchronization | Two-rank versus single-rank metrics and population | Implemented; CPU and two-rank Gloo regressions passed | `d883b3f` |
 | AUD-006 | Plausible but unverified calibration discrepancy; current rule intentional | P3 investigation | Establish coordinate convention before any versioned change | Raster landmarks through the full projection chain | Unverified on actual calibration; awaiting investigation approval | |
 | AUD-007 | Intentional choice following official code rather than paper sum | P3 | Document source conflict; preserve mean | Existing separate-softmax/fixed-mean oracle | Assessed; no numerical fix proposed | |
 | AUD-008 | Intentional architecture and experiment variants | P3 | Clarify historical defaults versus frozen experiment | Contract/configuration and geometry invariants | Assessed; no architecture change proposed | |
 | AUD-009 | Intentional versioned loss; confirmed stale specification wording | P3 | Reconcile wording with metric-center objective | Metric-unit invariance and legacy-version rejection | Assessed; documentation correction awaiting approval | |
 | AUD-010 | Intentional attack-protocol adaptations | P3 | Preserve precise objective/threat-model labels | Objective, association, support, and temporal-state oracles | Assessed; no objective replacement proposed | |
 | AUD-011 | Intentional diagnostic metric protocol; official parity unverified | P3; P1 before official benchmark claims | Retain labels; separately establish official export/evaluation parity | Same-population official filtering/frame comparison | Assessed; numerical parity unmeasured | |
-| AUD-012 | Plausible but unverified attack sufficiency; confirmed evidence gap | P1 before robustness interpretation | Development-only strength study after AUD-001 | Paired schedules/restarts, trajectories, controls and detection outcomes | Calibration limitation confirmed; strength study awaiting approval | |
+| AUD-012 | Plausible but unverified attack sufficiency; confirmed evidence gap | P1 before robustness interpretation | Development-only strength study after AUD-001 | Paired schedules/restarts, trajectories, controls and detection outcomes | Preparation complete; initial calibration comparison complete; schedule/restart study and confirmation pending | |
 | AUD-013 | Fresh patch-corpus replay unverified; existing checks confirmed narrower | P2; required before claiming independent corpus replay | Fresh-process saved-patch inference and metric recomputation | Real replay plus corruption, state/reset and resume cases | Generation-time replay exists; independent patch replay pending | |
 
 ## Detailed assessments
@@ -196,6 +200,62 @@ That paired development comparison, followed by AUD-012's broader strength study
 remains separate empirical work; neither convergence nor stronger attacks are
 claimed here. Further work on attack strength remains separate from the approved
 AUD-002 checkpoint correction; neither finding has been committed.
+
+#### Real-data preparation verification — 2026-10-23
+
+Preparation uses `scripts/prepare_attack_study.py` and existing inference, PGD
+sweep and patch evaluation APIs. No model, attack algorithm or frozen detector
+weights were changed. The immutable study plan and reports are under
+`outputs/adversarial/bevformer_r50_epoch16/audit-strength-preparation-20261023/`;
+matching logs and saved observations use the same study name under `logs/` and
+`data/adversarial/bevformer_r50_epoch16/`.
+
+The plan pins revision `d883b3f`, all production Python source hashes and checkpoint
+SHA256 `62771c91952ad4524107ab3e71d370b439202484152ac6dc5d11236a574fe4fb`.
+`clean_gate.json` confirms all 6,019 validation tokens in order. On four selected
+development observations, reconstructed chronological history reproduces the
+historical decoded boxes, scores, classes and query IDs exactly. Detached/full
+class logits, box predictions and BEV features are bitwise identical before the
+attack. Model tensor versions are unchanged and parameter gradients remain unset.
+This is a bounded prediction check, not a full clean-validation metric rerun.
+
+On one real PGD observation, front-image gradient L2 norms are 1.43164 detached
+and 1.50898 full; cosine agreement is 0.93571 and relative L2 difference is
+0.37207. This demonstrates a real derivative difference without establishing
+corpus-level attack strength. Six-step planar-center patch objectives on one
+all-camera observation were 5.4391 detached versus 15.3969 full (clean 0.10814).
+That single timing sample is illustrative only; both successful and weak
+observations remain in the frozen broader study.
+
+Both workers completed all 16 scheduled short trials (2/6 updates, both gradient
+policies, PGD/front/all-camera/paired), totaling 144 gradient updates. The saved
+`verification.json` checks 100 artifact hashes: four PGD deltas and 96 patch arms
+(32 optimized, 64 controls). It verifies PGD serialization/budget flags and patch
+generation-time RGB/prediction replay/support flags, matching target/placement,
+clean history, seed, initial patch objective and identical controls between
+policies. No independent fresh-process patch inference replay was performed.
+Those report/hash checks were recorded by `logs/.../verify_preparation.py`,
+whose Python copy was subsequently removed during the user-requested log cleanup.
+The runner's CLI help, Python syntax and multiline-call/block-spacing checks
+passed, as did `git diff --check`. No production module changed in this step;
+the verification consists of the real-data runs and focused artifact checks,
+not a new synthetic test matrix.
+
+Peak allocated/reserved GPU memory was 6.77/7.16 GiB on RTX PRO 6000 Blackwell
+Max-Q GPUs. Detailed timings and the longer-study estimate are described under
+AUD-012. The originally loaded runner was archived as
+`logs/.../runner-c7ddc9022d8f.py` and was subsequently removed during log cleanup;
+its hash remains in the original provenance. The working script added estimation
+and formatting.
+A derived control-duration field originally looked for a nonexistent generic
+control kind. The estimator reconstructs it from the authoritative
+`random_texture`/`constant_color` arm reports, retaining the original value and
+source reference in each correction. Raw arm reports and attacks are unchanged.
+
+**Current status:** derivative correction and real-data preparation verified.
+Broader paired strength, schedule sensitivity and confirmation remain pending.
+Historical corpora retain their original labels; this check supplies no reason
+to retrain the frozen detector. Preparation code/documentation is uncommitted.
 
 ### AUD-002 — Early stopping and checkpoint coherence
 
@@ -781,6 +841,192 @@ for the new study. The substantive acceptance is real development evidence of
 schedule/restart sensitivity under a predeclared practical tolerance. Report
 remaining uncertainty; finite budgets cannot establish global convergence.
 Do not create a large synthetic parameter matrix as a substitute.
+
+#### Frozen study and resource gate — 2026-10-23
+
+The preparation artifacts referenced under AUD-001 include an immutable
+`plan.json`, `clean_gate.json`, two `benchmark-cuda-*.json` reports,
+`verification.json` and `estimate.json`. Samples and criteria were frozen before
+new gradient or attack results were inspected. Calibration and confirmation use
+disjoint scenes entirely within the 30-scene development partition; the 120
+held-out evaluation scenes were not used. Both pools have historical development
+attack results, explicitly disclosed rather than called untouched data.
+
+PGD selects eight calibration and four confirmation observations. Each patch
+policy selects four calibration and two confirmation observations with exact
+clean targets and placement references; one calibration observation per policy
+is a preselected historically weak stratum. The plan fixes clean chronological
+history, FP32, seed 42, epsilon 5/255 for PGD and patch scale 0.2. Existing
+20-step PGD / 80-step patch schedules are compared under both gradient policies
+first. Full-gradient calibration then compares 40/80 PGD and 160/320 patch
+updates, half/base/double step sizes at the longest schedule and one/three
+restarts, reusing the common baseline rather than a Cartesian sweep.
+
+Practical acceptance thresholds are frozen: relative objective improvements
+at most 1% median and 5% for any case; survivor center/orientation increases at
+most 0.1 m / 0.02 rad; no new target disappearance; descriptive paired mAP drop
+at most 0.005. Relative normalization uses `max(abs(reference), 0.001)`.
+Apply these per objective and camera policy. Select the least costly recipe
+within all thresholds of the strongest observed recipe, then confirm both on
+reserved scenes. Threshold exceedance means unresolved sufficiency, not an
+automatic larger search or a convergence claim.
+
+The measured 2/6-step slopes, fixed overheads and clean-history cost estimate
+44 study jobs and 100,640 gradient updates in the worst distinct confirmation
+case. Including 30% time margin, generation is 42.61 GPU-hours and future fresh
+replay is an additional estimated 2.79 GPU-hours: **45.41 GPU-hours total**, or
+**33.04 wall hours** with the measured fixed two-worker assignment and stage
+barriers. Calibration policy comparison, additional calibration and confirmation
+estimate 2.04, 22.84 and 8.15 wall hours respectively. The original 480 PGD /
+7,680 patch baseline work counts span both calibration and confirmation; their
+confirmation portion is charged to the final stage. Estimated artifacts are
+4.96 GiB with a 2x area-scaled storage margin.
+
+The estimate is within the frozen 48 GPU-hour / 50 GiB caps, with limited time
+headroom. One benchmark observation per camera policy and short schedules do
+not establish sustained throughput under shared-cluster load. Recheck at the
+first 20/80-step stage and stop for review if the remaining budget is inadequate.
+Independent replay cost is an inference-based allowance: AUD-013 is still
+unimplemented. The execution manifest bounds recipes and samples; implementing
+the long-study orchestration and its staged decisions remains the next task.
+
+**Current status:** preparation and its real-data verification are complete;
+AUD-012 remains open. No longer calibration/confirmation run, final setting
+selection, replacement corpus generation or detector retraining was started.
+
+#### Initial calibration execution — 2026-10-24
+
+Extended `scripts/prepare_attack_study.py` with `prepare-comparison`, `compare`
+and `verify-comparison` commands. The execution snapshot is
+`logs/adversarial/bevformer_r50_epoch16/audit-gradient-comparison-20261024/plan.json`,
+with matching output/artifact directories. Its original `runner.py` snapshot was
+subsequently removed during log cleanup; the recorded hash remains unchanged.
+The preparation manifest and production sources remain unchanged.
+
+Eight jobs compare detached/full gradients on the frozen calibration samples:
+eight PGD observations per policy at 20 updates, and four observations per patch
+camera policy at 80 updates for center/orientation objectives. Paired patches
+include front and joint arms on the same object. Total work is 320 PGD plus
+5,120 patch updates. Reserved confirmation observations are not included.
+The run used tmux `audit-gradient` on GPUs 1 and 2 and completed all eight jobs.
+It stopped after this stage; longer schedules require review of results and the
+remaining budget.
+
+Orchestration reuses the existing PGD sweep and patch evaluation paths, including
+generation-time replay. The existing patch calibration verifier checks resolved
+settings, clean-survey identity, targets, artifact hashes and recomputed metrics.
+PGD verification checks the manifest/records, exact selected tokens, historical
+clean predictions, perturbation budgets/hashes and recomputed metrics. Final
+pairing checks initial objectives, seeds, history, fixed targets/masks and
+identical controls. Partial attempts are preserved and completed jobs are verified
+before reuse. Coordinator locking prevents concurrent execution; a worker
+failure stops the other worker. The final report retains failed-attempt time and
+updates the remaining GPU-hour projection without removing the original margin.
+
+Verification before launch: the eight-job/5,440-update execution schedule and
+resolved settings match the frozen calibration selection; a deliberately changed
+plan is rejected before execution. CLI and syntax checks passed. Existing
+`tests/test_adversarial.py` cases selected by
+`patch_diagnostic_compares_and_replays_equal_mask_controls or
+sweep_resume_verifies_saved_trials_and_only_generates_missing` passed:
+**2 passed, 62 deselected**, 15.74 seconds. These CPU regressions validate the
+reused execution paths; real-data completion remains a separate gate.
+`logs/.../preflight.json` records the checks.
+
+**Current status:** all eight initial calibration jobs and paired finalization
+completed on their first attempts. GPU 1's queue took 30.18 minutes and GPU 2's
+65.64 minutes; coordinator wall time was 65.90 minutes. Generation consumed
+1.60 GPU-hours with no failed attempts. The revised full-study projection is
+44.52 GPU-hours, within the 48 GPU-hour cap. On the eight PGD calibration frames,
+clean diagnostic mAP was 0.205285, detached PGD 0.090577 and full PGD 0.080809.
+This small paired result is not a convergence or held-out robustness claim.
+Review `outputs/.../comparison.json` before longer schedules. AUD-001 empirical
+confirmation, AUD-012 sufficiency and AUD-013 independent replay remain open.
+No longer schedules, detector retraining or commits were started.
+
+#### Scope and repository-layout review — 2026-10-24
+
+Rechecked the attack contracts in AGENTS.md and README.md against the actual
+PGD/patch optimizers, objective functions, decoder and temporal candidate path.
+The correction preserves frozen detector weights/BatchNorm, image-only gradients,
+RGB budgets, unmodified cameras/masks, final-layer classification loss, fixed
+clean localization associations, and isolated clean history. `full` changes only
+current-frame decoder reference derivatives, not forward predictions or training.
+Six-camera fusion and the different patch camera-policy populations are intact.
+README now distinguishes the explicit corrected-gradient option from historical
+defaults; AGENTS records that distinction and the no-Python-in-logs convention.
+
+The deviation was in validation scope and artifact organization. The original
+44-job study projected 45.41 GPU-hours: 2.46 for PGD and 42.95 for patches,
+including replay allowances. It is not a PGD corpus regeneration estimate.
+The later 44.52 projection retained conservative timing floors rather than
+reducing remaining costs when measured jobs were faster. The broad matrix is
+now deferred; keep its immutable plan/results as historical evidence, not the
+current execution commitment.
+
+The actual frozen primary PGD corpus uses **80 iterations**, as recorded in
+`configs/adversarial/frozen/pgd-primary-phase10-20261011/evaluation.yaml`.
+The recent 20-step comparison used the development baseline, so it cannot stand
+in for a direct corpus-setting comparison. Its late full-gradient objective gains
+remain substantial. Patches show mixed detection outcomes: for example, paired
+orientation joint-arm mAP was 0.3117 detached versus 0.3887 full on four frames,
+while all-camera orientation mAP was 0.1890 detached versus 0.1431 full. Fixed
+surrogate gains and detection degradation must continue to be reported separately.
+
+The next focused check uses the same 12 preselected PGD observations at 80 updates,
+full gradients, epsilon 5/255, step 0.5/255 and one random start. Historical
+`half_80` records exist for all 12. Record/history hashes, detector identity, clean
+predictions, source images, targets and perturbation hashes were verified against
+the frozen selection. Reuse those detached records only if new-run clean/noise
+predictions and initialization also match; no legacy regeneration is needed by
+default. New work is 960 gradient updates, conservatively about **26 minutes on
+one GPU**, including 30% margin and generation-time replay, excluding a separate
+fresh replay pass. Estimate and evidence are in
+`outputs/adversarial/bevformer_r50_epoch16/audit-gradient-comparison-20261024/scope_review.json`.
+No new attack run was launched during this review.
+
+Review the focused result before freezing a full-gradient PGD configuration and
+separately estimating corpus regeneration/replay. The large patch matrix is not
+a prerequisite for that PGD workstream. For patches, reuse existing 80-step
+comparisons, confirm the preset on reserved development samples, and escalate
+only specific unresolved optimization issues. AUD-012 remains open; reducing
+scope does not establish convergence or silently satisfy the old thresholds.
+Independent patch replay remains required before replacement patch generation.
+
+Removed all four Python files from `logs/`, including the old calibration source
+backup. Their paths/hashes are retained in `scope_review.json`; checkpoints,
+attack artifacts and result reports were not deleted. The preparation script no
+longer writes Python snapshots: new execution plans record the working script's
+path/hash and Git revision. Historical plans retain their original provenance,
+but removed archived entry points are unavailable. Do not bypass the exact-source
+check to resume them with changed code. No source copies were relocated elsewhere.
+
+#### Focused 80-step PGD launch — 2026-10-24
+
+The user authorized the approximately 26-minute focused check and reserved the
+full-corpus regeneration decision until afterward. Launched tmux `pgd-full-check`
+on GPU 1 using existing `scripts.generate_adversarial sweep` and the new reusable
+`configs/adversarial/pgd_full_gradient_check.yaml`. No production Python or attack
+algorithm changed. The one `full_80` variant uses the frozen 12 observations,
+80 iterations, epsilon 5/255, step 0.5/255, one random start and clean isolated
+history (960 gradient updates). Calibration/confirmation identities are retained
+in the resolved metadata for separate reporting.
+
+Preflight verified exact scene/frame selection, settings, frozen production
+source/checkpoint/partition hashes, historical clean observations and saved
+legacy delta hashes. Execution metadata and code hashes are in
+`logs/adversarial/bevformer_r50_epoch16/pgd-full-gradient-check-20261024-plan.json`;
+no executable source is copied into logs. The run is generation-only with its
+existing inline replay checks. Final paired review and any full-corpus decision
+remain pending; no automatic regeneration is configured.
+
+Completion observed during the authorized log cleanup: the focused sweep reports
+`complete` with all 12 trials saved, including generation-time replay checks.
+The legacy/full paired comparison and full-corpus decision remain pending.
+
+The existing full corpus has 4,814 observations over 120 scenes and measures
+29,046,234,077 bytes (27.05 GiB) including perturbation/noise archives and metadata.
+This is a measured legacy size, not a guarantee of the replacement's compression.
 
 ### AUD-013 — Independent patch-corpus replay
 

@@ -275,6 +275,14 @@ python -m scripts.generate_adversarial sweep \
 ```
 
 PGD supports camera masks, Linf budgets, step sizes, restarts, and explicit seeds.
+For corrected current-frame decoder gradients, explicitly select
+`attack.decoder_gradient_policy: full` in PGD YAML or
+`optimization.decoder_gradient_policy: full` in patch YAML. The default
+`detached` preserves historical experiments. Changing this policy requires a
+new attack run; it preserves clean forward values, detector weights and the
+fixed preceding temporal state. PGD optimizes input pixels, so regenerating
+attacks does not retrain the detector. The completed primary PGD corpus used
+80 iterations; the development YAML's 20-iteration baseline is a separate setting.
 Classification maximizes the final decoder classification loss. Localization uses
 fixed clean query/target associations with separate planar-center and wrap-safe
 orientation objectives. Full-scene generation supports isolated, continuous, and
@@ -447,6 +455,8 @@ Generated artifacts and private dataset files are local, not prerequisites bundl
 with the source. Reusable inputs belong under `configs/`; avoid moving or deleting
 artifacts belonging to an active workflow. Each CLI exposes additional options
 through `python -m scripts.SCRIPT_NAME --help`.
+Keep Python code in `scripts/` and `src/`, never under `logs/`. Record source
+revisions and hashes in run metadata rather than copying executable backups.
 
 ## Development
 
