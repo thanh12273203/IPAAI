@@ -21,13 +21,13 @@ nuScenes devkit rather than wrapping an OpenMMLab detector.
 - Hungarian matching, focal/L1 losses, mixed precision, gradient accumulation,
   DDP, resumable checkpoints, and measured runtime estimates.
 - Chronological validation, detection diagnostics, and camera/BEV video exports.
-- White-box RGB PGD, classification and localization objectives, saved observation
-  replay, development sweeps, and a frozen evaluation workflow.
-- Object-centered digital patch geometry and paired single-view/multi-view diagnostics.
+- White-box classification RGB PGD, saved observation replay, development sweeps,
+  and a frozen evaluation workflow.
 
-The sanitizer, persistent temporal patches, and full patch evaluation corpus
-remain planned work. Single-frame patches already include equal-mask controls,
-development eligibility surveys, and paired strength comparisons.
+The active next step is inference-time sanitization using the verified
+full-gradient classification PGD corpus. Patch and localization attack code and
+dedicated artifacts have been removed; saved classification-PGD corpora remain
+unchanged, including their replay compatibility.
 
 ## Model and configuration
 
@@ -90,8 +90,7 @@ For an interactive walkthrough:
 2. [02_demo_bevformer.ipynb](notebooks/02_demo_bevformer.ipynb): model components,
    training, checkpoint loading, and validation.
 3. [03_adversarial_attacks.ipynb](notebooks/03_adversarial_attacks.ipynb): frozen
-   inference, RGB PGD and replay, then single-frame localization patches with
-   paired camera support, equal-mask controls, and target-survival diagnostics.
+   inference, RGB PGD, saved observations, and verified replay.
 
 Select the project environment as the notebook kernel.
 
@@ -233,9 +232,18 @@ calculate detection metrics. Reusable plotting functions live in `src/utils/viz/
 ## Adversarial evaluation
 
 The detector stays frozen. Attacks modify resized RGB in `[0, 1]` before checkpoint
-normalization; geometry and labels remain fixed. The implementation follows the
-pixel/patch classification and localization threat-model categories discussed in
+normalization; geometry and labels remain fixed. The classification pixel attack
+is adapted from
 [Xie et al., On the Adversarial Robustness of Camera-based 3D Object Detection](https://arxiv.org/pdf/2301.10766).
+
+The current sanitizer baseline uses **classification PGD only**. The completed
+`pgd-full-gradient-evaluation-20261024` corpus contains 4,814 frames from the 120
+evaluation scenes, with independent replay verification. Its frozen settings are
+CAM_FRONT, epsilon 5/255, step 0.5/255, 80 updates, one random start, seed 42,
+FP32 and isolated clean history. Use `configs/adversarial/pgd_full_evaluation.yaml`
+and the matching data/output run directories as the primary references.
+There is no need to regenerate attacks or retrain the detector to start sanitizer
+integration. See [TASKS.md](TASKS.md) for current implementation steps.
 
 ### Freeze the baseline
 
@@ -276,17 +284,14 @@ python -m scripts.generate_adversarial sweep \
 
 PGD supports camera masks, Linf budgets, step sizes, restarts, and explicit seeds.
 For corrected current-frame decoder gradients, explicitly select
-`attack.decoder_gradient_policy: full` in PGD YAML or
-`optimization.decoder_gradient_policy: full` in patch YAML. The default
+`attack.decoder_gradient_policy: full` in PGD YAML. The default
 `detached` preserves historical experiments. Changing this policy requires a
 new attack run; it preserves clean forward values, detector weights and the
 fixed preceding temporal state. PGD optimizes input pixels, so regenerating
 attacks does not retrain the detector. The completed primary PGD corpus used
 80 iterations; the development YAML's 20-iteration baseline is a separate setting.
-Classification maximizes the final decoder classification loss. Localization uses
-fixed clean query/target associations with separate planar-center and wrap-safe
-orientation objectives. Full-scene generation supports isolated, continuous, and
-burst protocols through `PGDCorpusConfig`; generation/replay uses
+Classification maximizes the final decoder classification loss. Full-scene generation supports
+isolated, continuous, and burst protocols through `PGDCorpusConfig`; generation/replay uses
 `scripts.generate_adversarial corpus` with a corpus YAML. Use the `replay`
 subcommand to verify an existing corpus, `report-phases` for attack/recovery
 metrics, and `report-repeats` for paired sweep variability. Each subcommand has
@@ -308,68 +313,22 @@ The matching workflow log contains `status.json` for progress inspection.
 Seeds alone do not guarantee bitwise-identical regenerated CUDA attacks;
 retain saved perturbations and replay verification for paired comparisons.
 
-### Digital patch diagnostics
+### Next: sanitizer comparison with saved PGD
 
-```bash
-python -m scripts.diagnose_patch \
-  --config-path configs/adversarial/patch.yaml --device cuda:0
-```
+Implement an identity observation processor first and verify matching pixels,
+predictions, state and metrics. Integrate the real sanitizer using only
+inference-available inputs, tuning on development scenes. Compare clean,
+attacked, sanitized-attacked and sanitized-clean observations on identical
+samples with the frozen attack-generation checkpoint.
 
-The diagnostic enumerates clean-matched non-cone objects and their six-camera
-placements before selecting one target. Choose `patch.selection_policy` in YAML
-or override it with `--selection-policy`:
-
-| Policy | Eligibility and camera arms |
-| --- | --- |
-| `front` (YAML default) | First front-supported target; front-only patches without a second-camera requirement |
-| `all_cameras` | First target supported by any camera; patch all its eligible views |
-| `paired` | First target supporting front plus another view; compare front and joint patches on that same target |
-| `legacy_paired` | Historical behavior: pick the first front-supported target, then reject it if no second view supports it |
-
-Selection uses annotation-token order and clean geometry, never attack outcomes.
-Different policies can select different targets; do not compare their aggregates
-as if they were matched camera arms. Configurations without an explicit policy
-and historical reports retain the `legacy_paired` meaning. The new default uses
-the previous optimization preset as a starting point; broader strength confirmation
-under the revised policies is tracked in [TASKS.md](TASKS.md).
-
-Patch width and height each use the configured fraction of the projected box.
-Textures can span the full RGB range; outside-mask pixels remain unchanged.
-Trials retain clean preceding temporal state and save masks/textures for replay.
-
-The default example tests classification, planar-center, and orientation objectives.
-Frame reports retain all candidate placements and distinguish missing clean
-matches, unavailable camera support, empty patches, and missing paired support.
-These single-frame results are not global robustness metrics. Equal-mask random/color
-controls and multi-scene evaluation are implemented. Use `--scenes` to evaluate
-complete development scenes, optionally with `--frame-indices` for a fixed
-schedule. Ineligible frames remain clean in pooled metrics; target-survival
-metrics use the declared policy's eligible population. Temporal patches and sanitizer
-comparisons remain subsequent work. Joint-view patches can cover more total pixels than
-single-view patches, so camera-count comparisons also change spatial support.
-
-Before calibrating strength, measure clean eligibility with `--eligibility-only`
-and an explicit `--scenes` schedule. This runs the same target-selection policy
-without optimizing patches. Front and joint placement keep the association from
-the complete clean detection set, even when nearby objects compete for queries.
-The survey reports coverage separately from attack-effectiveness metrics.
-
-Use `--iterations`, `--step-size`, and `--restarts` to compare optimization
-settings on the same development scenes and frame indices. Keep scale, seed,
-controls, and camera policy fixed. Compare saved runs with:
-
-```bash
-python -m scripts.diagnose_patch \
-  --compare-reports outputs/adversarial/bevformer_r50_epoch16/patch-baseline/metrics.json \
-                    outputs/adversarial/bevformer_r50_epoch16/patch-longer/metrics.json \
-  --comparison-output outputs/adversarial/bevformer_r50_epoch16/patch-comparison.json
-```
-
-Replace the example report paths with completed runs. The comparison verifies
-paired sample identities, clean histories, target associations, masks, control
-textures, artifact hashes, and aggregate metrics. It reports objective gains
-against both controls alongside detection survival and survivor-only localization
-errors. A small eligible-frame calibration is not full-corpus robustness evidence.
+Start with the corpus's isolated clean-history protocol. It does not measure
+continuous memory contamination. If that question becomes necessary, verify the
+existing burst/continuous classification-PGD paths on development scenes and
+define a separate evaluation with independent arm histories. Merely replaying
+isolated perturbations through attacked history is not equivalent to optimizing
+causal temporal attacks.
+Saved bare-detector attacks measure non-adaptive recovery; adaptive robustness
+requires attacks against the full sanitizer-plus-detector pipeline.
 
 ### Clean-versus-attacked prediction videos
 
@@ -401,7 +360,6 @@ and BEV-camera video layouts.
 | Training / validation losses | Optimization diagnostics; not directly comparable across different loss contracts |
 | mAP, mATE, mASE, mAOE | Local prepared-box detection diagnostics using nuScenes-style metrics |
 | NDS, mAVE, mAAE | Unavailable in the current baseline; velocity and attributes are not predicted |
-| Patch objective / target survival | Frame-level attack diagnostics; objective growth need not reduce global mAP |
 
 Official result conversion and full nuScenes scoring are not yet the primary
 reporting path. Do not compare these diagnostics directly with published
@@ -435,7 +393,7 @@ not attack effectiveness or model accuracy.
 | `src/models/` | Backbone, FPN, attention, BEV encoder, detection head |
 | `src/loss/`, `src/optim/` | Matching, losses, optimizer and scheduler utilities |
 | `src/engine/` | Training, runtime estimates, temporal inference, evaluation workflows |
-| `src/attacks/` | PGD, shared objectives, patch masks and optimization |
+| `src/attacks/` | Classification PGD and input-gradient optimization |
 | `src/utils/data/`, `src/utils/geometry/`, `src/utils/viz/` | Data, transforms, coordinates, plots/video |
 | `src/configs/`, `configs/` | Configuration schemas, reusable YAML, scene manifests |
 | `scripts/`, `notebooks/`, `tests/` | CLI entry points, walkthroughs, verification |
@@ -446,7 +404,6 @@ not attack effectiveness or model accuracy.
 Within `src/engine/`, `adversarial.py` owns frozen experiment identity and clean
 reference evaluation; `adversarial_corpus.py` owns PGD execution and replay;
 `adversarial_workflow.py` owns sweeps, settings selection, and workflow reporting;
-`patch_evaluation.py` owns both single-frame and multi-scene patch comparisons.
 `evaluator.py` owns checkpoint loading and video export; camera renderers live in
 `src/utils/viz/video.py`. `overfit.py` remains the training correctness diagnostic.
 Optimizer and scheduler registries share `src/optim/registries.py`.

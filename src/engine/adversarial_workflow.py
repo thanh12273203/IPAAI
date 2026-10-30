@@ -1,12 +1,16 @@
+import contextlib
 import csv
 import gc
 import hashlib
 import json
 import math
+import multiprocessing
+import os
 import shutil
 import statistics
 import tempfile
 import time
+import traceback
 from dataclasses import asdict, replace
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
@@ -29,7 +33,6 @@ from .adversarial_corpus import (
 from .temporal import TemporalBEVState
 from ..attacks import (
     FinalClassificationObjective,
-    FixedLocalizationObjective,
     bounded_random_noise,
     projected_gradient_ascent
 )
@@ -43,6 +46,303 @@ from ..utils.data import (
     replay_adversarial_observation,
     save_adversarial_observation
 )
+
+
+def _pgd_worker_config(config: PGDCorpusConfig, run_name: str, device: str) -> PGDCorpusConfig:
+    return replace(
+        config,
+        artifact_dir=str(Path(config.artifact_dir) / run_name / 'shards'),
+        evaluation=replace(
+            config.evaluation,
+            device=device,
+            output_dir=str(Path(config.evaluation.output_dir) / run_name / 'shards'),
+            logging_dir=str(Path(config.evaluation.logging_dir) / run_name / 'shards')
+        )
+    )
+
+
+def _pgd_corpus_worker(config: PGDCorpusConfig, name: str, scenes: List[str], console: str, resume: bool) -> None:
+    with open(console, 'a', buffering=1, encoding='utf-8') as stream:
+        with contextlib.redirect_stdout(stream), contextlib.redirect_stderr(stream):
+            try:
+                torch.set_num_threads(config.evaluation.cpu_threads)
+                root = Path(config.artifact_dir) / name
+                generate_adversarial_corpus(
+                    config,
+                    name,
+                    resume=resume and (root / 'manifest.json').exists(),
+                    scene_names=scenes
+                )
+                gc.collect()
+                if torch.cuda.is_available():
+                    torch.cuda.empty_cache()
+
+                _write_json(Path(config.evaluation.logging_dir) / name / 'status.json', {'status': 'replaying'})
+                verify_adversarial_corpus(config, name)
+                _write_json(Path(config.evaluation.logging_dir) / name / 'status.json', {'status': 'verified'})
+            except BaseException as error:
+                _write_json(
+                    Path(config.evaluation.logging_dir) / name / 'status.json',
+                    {'status': 'failed', 'error': str(error)}
+                )
+                traceback.print_exc()
+                raise
+
+
+def merge_pgd_shards(config: PGDCorpusConfig, run_name: str) -> Path:
+    """
+    Pool independently verified scene shards without copying perturbation arrays.
+
+    Parameters
+    ----------
+    config : PGDCorpusConfig
+        Frozen parent configuration.
+    run_name : str
+        Parent run whose logging directory contains the immutable worker plan.
+
+    Returns
+    -------
+    Path
+        Global paired metrics, recomputed over the complete scheduled population.
+    """
+    if not run_name or Path(run_name).name != run_name or run_name in ('.', '..'):
+        raise ValueError("Run name must be one directory name.")
+
+    logs = Path(config.evaluation.logging_dir) / run_name
+    root = Path(config.artifact_dir) / run_name
+    output = Path(config.evaluation.output_dir) / run_name
+    plan = _read_json(logs / 'plan.json')
+    if plan['config'] != json.loads(_json_payload(asdict(config))):
+        raise ValueError("Parent configuration differs from the frozen worker plan.")
+
+    records = {}
+    manifests = []
+    expected_scenes = {scene['name']: scene for scene in plan['scenes']}
+    seen_scenes = set()
+    for worker in plan['workers']:
+        name = worker['name']
+        if Path(name).name != name or name in ('.', '..'):
+            raise ValueError("Worker name must be one directory name.")
+
+        shard = root / 'shards' / name
+        manifest = _read_json(shard / 'manifest.json')
+        verification = _read_json(output / 'shards' / name / 'replay_verification.json')
+        digest = artifact_sha256(shard / 'records.jsonl')
+        if (
+            manifest['status'] != 'complete'
+            or manifest['records_sha256'] != digest
+            or verification.get('records_sha256') != digest
+            or verification['status'] != 'complete'
+            or not verification['predictions_verified']
+            or not verification['metrics_match_exactly']
+        ):
+            raise ValueError("Each shard requires complete, checksum-bound independent replay.")
+
+        provenance = manifest['provenance']
+        expected_config = _pgd_worker_config(config, run_name, worker['device'])
+        if (
+            provenance['config'] != json.loads(_json_payload(asdict(expected_config)))
+            or provenance['checkpoint_sha256'] != plan['checkpoint_sha256']
+            or provenance['contract_sha256'] != plan['contract_sha256']
+            or provenance['scenes'] != [expected_scenes[name] for name in worker['scenes']]
+            or provenance['sample_tokens'] != worker['sample_tokens']
+            or manifest['sample_tokens'] != worker['sample_tokens']
+            or verification['num_samples'] != len(worker['sample_tokens'])
+            or seen_scenes.intersection(worker['scenes'])
+        ):
+            raise ValueError("Shard settings, identity, or complete-scene schedule differ from the plan.")
+        if manifests and provenance['preprocessing'] != manifests[0]['provenance']['preprocessing']:
+            raise ValueError("Shard preprocessing differs.")
+
+        seen_scenes.update(worker['scenes'])
+        rows = [json.loads(line) for line in (shard / 'records.jsonl').read_text(encoding='utf-8').splitlines()]
+        if [record['sample_token'] for record in rows] != worker['sample_tokens']:
+            raise ValueError("Shard records do not match the scheduled sample chain.")
+
+        for record in rows:
+            token = record['sample_token']
+            if token in records:
+                raise ValueError("Shards contain overlapping sample tokens.")
+
+            delta = (shard / record['delta_path']).resolve()
+            if not delta.is_relative_to(shard.resolve()) or artifact_sha256(delta) != record['delta_sha256']:
+                raise ValueError("Shard perturbation path or checksum changed after replay.")
+
+            records[token] = {**record, 'delta_path': str(delta.relative_to(root.resolve()))}
+
+        manifests.append(manifest)
+
+    if seen_scenes != set(expected_scenes) or set(records) != set(plan['sample_tokens']):
+        raise ValueError("Shards do not cover the full frozen population exactly once.")
+
+    ordered = [records[token] for token in plan['sample_tokens']]
+    provenance = {
+        **manifests[0]['provenance'],
+        'config': plan['config'],
+        'scenes': plan['scenes'],
+        'sample_tokens': plan['sample_tokens'],
+        'worker_manifests': manifests
+    }
+    report = _summarize(ordered, provenance)
+    temporary = root / 'records.jsonl.tmp'
+    temporary.write_text(''.join(_json_payload(record) + '\n' for record in ordered), encoding='utf-8')
+    temporary.replace(root / 'records.jsonl')
+    digest = artifact_sha256(root / 'records.jsonl')
+    _write_json(output / 'metrics.json', report)
+    _write_json(output / 'replay_verification.json', {
+        'status': 'complete',
+        'num_samples': len(ordered),
+        'records_sha256': digest,
+        'predictions_verified': True,
+        'metrics_match_exactly': True,
+        'scope': "Independent chronological re-inference per shard; global metrics pooled from verified predictions."
+    })
+    _write_json(root / 'manifest.json', {
+        'status': 'complete',
+        'checkpoint_sha256': plan['checkpoint_sha256'],
+        'records_sha256': digest,
+        'sample_tokens': plan['sample_tokens'],
+        'provenance': provenance
+    })
+    return output / 'metrics.json'
+
+
+def run_parallel_pgd_corpus(config: PGDCorpusConfig, run_name: str, devices: Sequence[str], resume: bool = False) -> Path:
+    """
+    Generate and independently replay disjoint complete scenes on several GPUs.
+
+    Parameters
+    ----------
+    config : PGDCorpusConfig
+        Frozen corpus settings shared by every worker.
+    run_name : str
+        New parent run, or existing parent when explicitly resuming.
+    devices : Sequence[str]
+        Distinct indexed CUDA devices, with one process per device.
+    resume : bool
+        Verify the frozen plan and reuse completed scenes.
+
+    Returns
+    -------
+    Path
+        Pooled metrics after all worker replays succeed.
+    """
+    if not run_name or Path(run_name).name != run_name or run_name in ('.', '..'):
+        raise ValueError("Run name must be one directory name.")
+    if not devices or len(set(devices)) != len(devices):
+        raise ValueError("Provide distinct worker devices.")
+    if any(torch.device(device).type != 'cuda' or torch.device(device).index is None for device in devices):
+        raise ValueError("Parallel corpus workers require explicit CUDA device indices.")
+
+    if os.name != 'posix':
+        raise RuntimeError("Parallel corpus generation requires POSIX file locking.")
+
+    import fcntl
+
+    logs = Path(config.evaluation.logging_dir) / run_name
+    roots = [Path(config.artifact_dir) / run_name, Path(config.evaluation.output_dir) / run_name, logs]
+    if len({path.resolve() for path in roots}) != 3:
+        raise ValueError("Data, logs, and outputs must have distinct run directories.")
+    if not resume and any(path.exists() for path in roots):
+        raise FileExistsError("Parent run exists; use explicit resume or a new run name.")
+
+    logs.mkdir(parents=True, exist_ok=True)
+    with (logs / '.lock').open('a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        cpu_config = replace(config, evaluation=replace(config.evaluation, device='cpu'))
+        source, partition, inference, _ = _setup(cpu_config)
+        scenes = partition[f'{config.evaluation.subset}_scenes']
+        if len(scenes) < len(devices):
+            raise ValueError("There must be at least one complete scene per worker.")
+
+        dataset = inference.dataset
+        tokens = {
+            scene['name']: [token for token in dataset.sample_tokens if dataset.samples[token]['scene_token'] == scene['token']]
+            for scene in scenes
+        }
+        if any(not chain for chain in tokens.values()):
+            raise ValueError("Every scheduled scene must have a complete keyframe chain.")
+
+        workers = [
+            dict(name=f'worker-{index}', device=device, scenes=[], sample_tokens=[])
+            for index, device in enumerate(devices)
+        ]
+        for scene in sorted(scenes, key=lambda item: -len(tokens[item['name']])):
+            worker = min(workers, key=lambda item: len(item['sample_tokens']))
+            worker['scenes'].append(scene['name'])
+            worker['sample_tokens'].extend(tokens[scene['name']])
+
+        for worker in workers:
+            worker['scenes'] = [scene['name'] for scene in scenes if scene['name'] in worker['scenes']]
+            worker['sample_tokens'] = [token for name in worker['scenes'] for token in tokens[name]]
+
+        plan = {
+            'config': asdict(config),
+            'checkpoint_sha256': source['checkpoint_sha256'],
+            'contract_sha256': source['contract_sha256'],
+            'scenes': scenes,
+            'sample_tokens': [token for scene in scenes for token in tokens[scene['name']]],
+            'workers': workers,
+            'source_sha256': {
+                str(path): artifact_sha256(path)
+                for folder in ('src', 'scripts')
+                for path in sorted(Path(folder).rglob('*.py'))
+            }
+        }
+        plan = json.loads(_json_payload(plan))
+        if resume:
+            if plan != _read_json(logs / 'plan.json'):
+                raise ValueError("Frozen configuration, source files, or worker schedule changed.")
+        else:
+            _write_json(logs / 'plan.json', plan)
+            _write_json(logs / 'config.json', asdict(config))
+            _write_json(logs / 'source.json', source)
+
+        del inference, dataset
+        gc.collect()
+        processes = []
+        started = time.time()
+        try:
+            _write_json(logs / 'status.json', {'status': 'running', 'started_unix': started})
+            for worker in workers:
+                worker_config = _pgd_worker_config(config, run_name, worker['device'])
+                process = multiprocessing.get_context('spawn').Process(
+                    target=_pgd_corpus_worker,
+                    args=(
+                        worker_config,
+                        worker['name'],
+                        worker['scenes'],
+                        str(logs / f"{worker['name']}.console.log"),
+                        resume
+                    )
+                )
+                process.start()
+                processes.append(process)
+                print(f"Started {worker['name']} on {worker['device']}: {len(worker['scenes'])} scenes, {len(worker['sample_tokens'])} frames", flush=True)
+
+            while any(process.is_alive() for process in processes):
+                if any(process.exitcode not in (None, 0) for process in processes):
+                    raise RuntimeError("A PGD worker failed; inspect its console and status files.")
+
+                for process in processes:
+                    process.join(timeout=1)
+
+            if any(process.exitcode != 0 for process in processes):
+                raise RuntimeError("A PGD worker failed; inspect its console and status files.")
+
+            result = merge_pgd_shards(config, run_name)
+            _write_json(logs / 'status.json', {'status': 'complete', 'elapsed_seconds': time.time() - started})
+            return result
+        except BaseException as error:
+            for process in processes:
+                if process.is_alive():
+                    process.terminate()
+
+            for process in processes:
+                process.join()
+
+            _write_json(logs / 'status.json', {'status': 'failed', 'error': str(error)})
+            raise
 
 
 def _read_json(path: Path) -> Any:
@@ -317,7 +617,7 @@ def freeze_pgd_evaluation(sweep_root: Path, destination: Path, tolerance: float 
         'scope': (
             "Primary front-camera classification PGD with isolated clean history. "
             "No selection uses evaluation outcomes. "
-            "Localization, other camera masks, and temporal protocols are separate experiments."
+            "Other camera masks and temporal protocols are separate experiments."
         )
     }
     destination.parent.mkdir(parents=True, exist_ok=True)
@@ -482,17 +782,6 @@ def run_pgd_sweep(config: PGDSweepConfig, run_name: str, resume: bool = False) -
                             torch.cuda.synchronize(device)
                             torch.cuda.reset_peak_memory_stats(device)
 
-                        frame_criterion = criterion
-                        if attack.objective != 'classification':
-                            with torch.no_grad():
-                                frame_criterion = FixedLocalizationObjective(
-                                    model.detection_head.decode(clean.output)[0],
-                                    batch['targets'][0],
-                                    inference.data_config.center_range,
-                                    attack.objective,
-                                    attack.localization_match_distance
-                                )
-
                         def objective(value: Tensor) -> Tensor:
                             proposed = _candidate(
                                 model,
@@ -502,17 +791,14 @@ def run_pgd_sweep(config: PGDSweepConfig, run_name: str, resume: bool = False) -
                                 transform,
                                 decoder_gradient_policy=attack.decoder_gradient_policy
                             )
-                            return frame_criterion(proposed.output, batch['targets'])
+                            return criterion(proposed.output, batch['targets'])
 
-                        no_eligible = isinstance(frame_criterion, FixedLocalizationObjective) and not frame_criterion.associations
                         result = projected_gradient_ascent(
                             rgb=rgb,
                             objective=objective,
-                            config=replace(attack, epsilon=0.) if no_eligible else attack,
+                            config=attack,
                             empty_targets=len(batch['targets'][0]['labels']) == 0
                         )
-                        if no_eligible:
-                            result = replace(result, status='no_eligible_targets')
 
                         observations = {'pgd': result.rgb, 'random_noise': bounded_random_noise(rgb, attack)}
                         record = save_adversarial_observation(
@@ -537,12 +823,6 @@ def run_pgd_sweep(config: PGDSweepConfig, run_name: str, resume: bool = False) -
                                 'trace': result.trace
                             }
                         )
-                        if isinstance(frame_criterion, FixedLocalizationObjective):
-                            record['localization'] = {
-                                'objective': attack.objective,
-                                'match_distance': attack.localization_match_distance,
-                                'associations': frame_criterion.associations
-                            }
 
                         record['predictions'] = {}
                         record['targets'] = {key: batch['targets'][0][key].cpu().tolist() for key in ('boxes', 'labels')}

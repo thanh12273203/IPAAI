@@ -85,21 +85,22 @@ class PGDConfig:
     cameras: Tuple[str, ...] = ('CAM_FRONT',)
     seed: int = 42
     objective: str = 'classification'
+    # Inert legacy metadata retained for exact saved classification-PGD config roundtrips.
     localization_match_distance: float = 2.0
     decoder_gradient_policy: str = 'detached'
 
     def __post_init__(self) -> None:
         if self.decoder_gradient_policy not in ('detached', 'full'):
             raise ValueError("`decoder_gradient_policy` must be detached or full.")
-        if self.objective not in ('classification', 'planar_center', 'orientation'):
-            raise ValueError("Unknown PGD objective.")
+        if self.objective != 'classification':
+            raise ValueError("Only classification PGD is supported.")
         if (
             isinstance(self.localization_match_distance, bool)
             or not isinstance(self.localization_match_distance, (int, float))
             or not math.isfinite(self.localization_match_distance)
             or self.localization_match_distance <= 0
         ):
-            raise ValueError("Localization matching distance must be finite and positive.")
+            raise ValueError("Legacy matching-distance metadata must be finite and positive.")
 
         for name in ('epsilon', 'step_size'):
             value = getattr(self, name)
@@ -323,194 +324,4 @@ class PGDSweepConfig:
             evaluation=RobustnessEvaluationConfig(**payload['evaluation']),
             variants={name: PGDConfig(**{**payload['attack'], **changes}) for name, changes in payload['variants'].items()},
             **selection
-        )
-
-
-@dataclass(frozen=True)
-class PatchPlacementConfig:
-    """
-    Fixed object-centered digital patch geometry on resized camera images.
-
-    Notes
-    -----
-    `scale` multiplies each dimension of the unclipped projected box rectangle.
-    Bounds use floor/ceil before image clipping, without a minimum-size override.
-    Targets must be clean detected within `match_distance` meters. Orientation
-    selection excludes cones and uses the same associations as localization PGD.
-    """
-
-    scale: float = 0.2
-    cameras: Tuple[str, ...] = ('CAM_FRONT',)
-    near_depth: float = 0.1
-    match_distance: float = 2.0
-    objective: str = 'classification'
-
-    def __post_init__(self) -> None:
-        for name in ('scale', 'near_depth', 'match_distance'):
-            value = getattr(self, name)
-            if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value <= 0:
-                raise ValueError(f"`{name}` must be finite and positive.")
-
-        if self.scale > 1:
-            raise ValueError("Patch scale must not exceed one.")
-        if self.objective not in ('classification', 'planar_center', 'orientation'):
-            raise ValueError("Unknown patch objective.")
-        if isinstance(self.cameras, str) or not self.cameras or len(set(self.cameras)) != len(self.cameras):
-            raise ValueError("Patch camera support must be nonempty and unique.")
-
-        object.__setattr__(self, 'cameras', tuple(self.cameras))
-
-
-@dataclass(frozen=True)
-class PatchDiagnosticConfig:
-    """
-    Single-frame patch experiments with an explicit clean target-selection policy.
-
-    Notes
-    -----
-    All objectives reuse a non-cone clean target and clean history within each
-    experiment. `front` needs front support only; `all_cameras` needs any view;
-    `paired` searches all candidates for front plus another view. Omitted policy
-    settings retain `legacy_paired` for old configurations, checking only the
-    first front-eligible target for another view. Different policies can select
-    different objects and must not be pooled as one paired comparison.
-    Optimization uses full RGB bounds; spatial scale is the patch budget.
-    These defaults are provisional diagnostics, not calibrated attack settings.
-    A nonempty `scenes` schedule selects multi-scene evaluation instead of the
-    single `scene`/`frame_index` diagnostic. `frame_indices=None` scores complete
-    scenes; explicit indices score that subset with all preceding clean history.
-    `scene_frame_indices` can instead specify different indices for each scene.
-    `decoder_gradient_policy='full'` retains current-frame reference derivatives;
-    omitted settings preserve the historical `detached` attack policy.
-    """
-
-    evaluation: RobustnessEvaluationConfig
-    scene: str
-    frame_index: int
-    scale: float = 0.2
-    match_distance: float = 2.0
-    near_depth: float = 0.1
-    step_size: float = 1 / 255
-    iterations: int = 20
-    restarts: int = 1
-    random_start: bool = True
-    seed: int = 42
-    constant_color: Tuple[float, float, float] = (0.5, 0.5, 0.5)
-    scenes: Tuple[str, ...] = ()
-    frame_indices: Optional[Tuple[int, ...]] = None
-    artifact_dir: str = 'data/adversarial/bevformer_r50_epoch16'
-    selection_policy: str = 'legacy_paired'
-    scene_frame_indices: Optional[Dict[str, Tuple[int, ...]]] = None
-    decoder_gradient_policy: str = 'detached'
-
-    def __post_init__(self) -> None:
-        if self.evaluation.subset != 'development':
-            raise ValueError("Patch diagnostics require the development subset.")
-        if self.selection_policy not in ('front', 'all_cameras', 'paired', 'legacy_paired'):
-            raise ValueError("Unknown patch selection policy.")
-        if not isinstance(self.scene, str) or not self.scene or type(self.frame_index) is not int or self.frame_index < 0:
-            raise ValueError("Specify a development scene and nonnegative frame index.")
-        if not isinstance(self.artifact_dir, str) or not self.artifact_dir.strip():
-            raise ValueError("Patch artifact directory must be a nonempty path.")
-        if (
-            not isinstance(self.constant_color, (list, tuple))
-            or len(self.constant_color) != 3
-            or any(type(value) not in (int, float) or not math.isfinite(value) or not 0 <= value <= 1 for value in self.constant_color)
-        ):
-            raise ValueError("Constant patch color requires three finite RGB values in `[0, 1]`.")
-
-        object.__setattr__(self, 'constant_color', tuple(self.constant_color))
-        if (
-            not isinstance(self.scenes, (list, tuple))
-            or any(not isinstance(scene, str) or not scene for scene in self.scenes)
-            or len(set(self.scenes)) != len(self.scenes)
-        ):
-            raise ValueError("Patch scene schedule must contain distinct scene names.")
-        if self.frame_indices is not None and (
-            not self.scenes
-            or not isinstance(self.frame_indices, (list, tuple))
-            or not self.frame_indices
-            or any(type(index) is not int or index < 0 for index in self.frame_indices)
-            or list(self.frame_indices) != sorted(set(self.frame_indices))
-        ):
-            raise ValueError("Patch frame indices require scenes and strictly increasing nonnegative indices.")
-
-        object.__setattr__(self, 'scenes', tuple(self.scenes))
-        if self.frame_indices is not None:
-            object.__setattr__(self, 'frame_indices', tuple(self.frame_indices))
-
-        if self.scene_frame_indices is not None:
-            if (
-                self.frame_indices is not None
-                or not self.scenes
-                or set(self.scene_frame_indices) != set(self.scenes)
-                or any(
-                    not isinstance(indices, (list, tuple))
-                    or not indices
-                    or any(type(index) is not int or index < 0 for index in indices)
-                    or list(indices) != sorted(set(indices))
-                    for indices in self.scene_frame_indices.values()
-                )
-            ):
-                raise ValueError("Per-scene frame indices require every scheduled scene and increasing nonnegative indices.")
-
-            object.__setattr__(self, 'scene_frame_indices', {
-                scene: tuple(indices) for scene, indices in self.scene_frame_indices.items()
-            })
-
-        PatchPlacementConfig(
-            scale=self.scale,
-            match_distance=self.match_distance,
-            near_depth=self.near_depth
-        )
-        PGDConfig(
-            step_size=self.step_size,
-            iterations=self.iterations,
-            restarts=self.restarts,
-            random_start=self.random_start,
-            seed=self.seed,
-            decoder_gradient_policy=self.decoder_gradient_policy
-        )
-
-    @classmethod
-    def load(cls, path: Union[str, Path]) -> 'PatchDiagnosticConfig':
-        """
-        Load diagnostic settings and an optional multi-scene evaluation schedule.
-
-        Parameters
-        ----------
-        path : str or Path
-            Reusable paired patch diagnostic configuration.
-
-        Returns
-        -------
-        PatchDiagnosticConfig
-            Validated development-only configuration.
-        """
-        payload = yaml.safe_load(Path(path).read_text(encoding='utf-8'))
-        sections = {'evaluation', 'patch', 'optimization', 'sample'}
-        if (
-            not isinstance(payload, dict)
-            or not sections.issubset(payload)
-            or set(payload) - sections - {'schedule'}
-            or any(not isinstance(value, dict) for value in payload.values())
-        ):
-            raise ValueError("Patch YAML requires evaluation, patch, optimization, and sample mappings.")
-
-        allowed = {
-            'patch': {'scale', 'match_distance', 'near_depth', 'artifact_dir', 'constant_color', 'selection_policy'},
-            'optimization': {'step_size', 'iterations', 'restarts', 'random_start', 'seed', 'decoder_gradient_policy'},
-            'sample': {'scene', 'frame_index'},
-            'schedule': {'scenes', 'frame_indices', 'scene_frame_indices'}
-        }
-        for name, keys in allowed.items():
-            if set(payload.get(name, {})) - keys:
-                raise ValueError(f"Unknown settings in patch YAML section `{name}`.")
-
-        return cls(
-            evaluation=RobustnessEvaluationConfig(**payload['evaluation']),
-            **payload['patch'],
-            **payload['optimization'],
-            **payload['sample'],
-            **payload.get('schedule', {})
         )

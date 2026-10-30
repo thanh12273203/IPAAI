@@ -1,5 +1,5 @@
 from dataclasses import dataclass
-from typing import Callable, List, Optional
+from typing import Callable, List
 
 import torch
 from torch import Tensor
@@ -70,8 +70,7 @@ def projected_gradient_ascent(
     objective: Callable[[Tensor], Tensor],
     config: PGDConfig,
     *,
-    empty_targets: bool = False,
-    spatial_mask: Optional[Tensor] = None
+    empty_targets: bool = False
 ) -> PGDResult:
     """
     Maximize a scalar objective with camera-masked Linf PGD in RGB space.
@@ -87,16 +86,13 @@ def projected_gradient_ascent(
         Budget, step size, iterations, restarts, camera names, and seed.
     empty_targets : bool
         Whether this observation has no prepared targets; recorded explicitly.
-    spatial_mask : Tensor, optional
-        Fixed Boolean support `[1, 6, 1, H, W]` intersected with camera support.
-        Masked random starts sample uniformly between the RGB budget bounds.
 
     Returns
     -------
     PGDResult
         Highest-objective evaluated candidate including clean RGB, random starts,
-        and the final update. Pixels outside camera/spatial support remain
-        bitwise unchanged. Empty spatial support returns `empty_mask` status.
+        and the final update. Pixels outside selected cameras remain bitwise
+        unchanged.
 
     Notes
     -----
@@ -108,12 +104,6 @@ def projected_gradient_ascent(
         raise ValueError("PGD cannot run inside inference mode; input gradients are required.")
 
     mask = _camera_mask(rgb, config)
-    if spatial_mask is not None:
-        if spatial_mask.dtype != torch.bool or spatial_mask.shape != (1, 6, 1, *rgb.shape[-2:]) or spatial_mask.device != rgb.device:
-            raise ValueError("Spatial mask must be Boolean `[1, 6, 1, H, W]` on the RGB device.")
-
-        mask = mask & spatial_mask.detach().clone()
-
     clean = rgb.detach().clone()
     lower, upper = (clean - config.epsilon).clamp(0, 1), (clean + config.epsilon).clamp(0, 1)
     generator = torch.Generator(device=rgb.device).manual_seed(config.seed)
@@ -138,16 +128,12 @@ def projected_gradient_ascent(
         del score, value
         if config.epsilon > 0 and mask.any():
             for restart in range(config.restarts):
-                if spatial_mask is not None and config.random_start:
-                    initial = lower + torch.rand(clean.shape, device=clean.device, generator=generator) * (upper - lower)
-                else:
-                    noise = torch.empty_like(clean).uniform_(
-                        -config.epsilon,
-                        config.epsilon,
-                        generator=generator
-                    ) if config.random_start else torch.zeros_like(clean)
-                    initial = (clean + noise).clamp(0, 1)
-
+                noise = torch.empty_like(clean).uniform_(
+                    -config.epsilon,
+                    config.epsilon,
+                    generator=generator
+                ) if config.random_start else torch.zeros_like(clean)
+                initial = (clean + noise).clamp(0, 1)
                 value = torch.where(mask, initial, clean)
                 for iteration in range(config.iterations + 1):
                     value = value.detach().requires_grad_()

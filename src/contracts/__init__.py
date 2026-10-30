@@ -1,7 +1,6 @@
 from .records import (
     AttackTraceEntry,
     BEVBatch,
-    CameraPlacement,
     ClassMetrics,
     DetectionData,
     DetectionErrors,
@@ -10,20 +9,11 @@ from .records import (
     DeviceMemoryReport,
     DistributionSummary,
     JSONValue,
-    LocalizationReport,
-    LocalizationSummary,
-    LocalizationTargetResult,
     NuScenesSample,
     OfficialDetectionMetrics,
-    PatchCandidate,
-    PatchPlacement,
-    PatchSelection,
-    PatchTarget,
     PreparedTargets,
     RawTargets,
-    RejectedPatchTarget,
     RuntimeDeviceReport,
     RuntimeEstimate,
-    TargetAssociation,
     WorkflowStatus
 )

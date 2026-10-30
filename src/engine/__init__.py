@@ -7,7 +7,9 @@ from .adversarial_corpus import (
 )
 from .adversarial_workflow import (
     freeze_pgd_evaluation,
+    merge_pgd_shards,
     report_pgd_repeats,
+    run_parallel_pgd_corpus,
     run_pgd_evaluation_workflow,
     run_pgd_sweep
 )
@@ -25,19 +27,6 @@ from .overfit import (
     run_overfit,
     select_overfit_samples,
     select_overfit_scene
-)
-from .patch_calibration import (
-    prepare_patch_calibration,
-    recover_patch_calibration_jobs,
-    run_patch_calibration,
-    verify_patch_calibration_job
-)
-from .patch_corpus import prepare_patch_corpus, run_patch_corpus
-from .patch_evaluation import (
-    evaluate_patch_scenes,
-    run_patch_diagnostic,
-    summarize_patch_calibrations,
-    summarize_patch_records
 )
 from .temporal import TemporalBEVCandidate, TemporalBEVState, temporal_detection_forward
 from .trainer import Trainer

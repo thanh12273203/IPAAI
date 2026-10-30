@@ -1026,9 +1026,29 @@ work must not change the trained model, its training objective, or its weights.
 Reference: Xie et al., *On the Adversarial Robustness of Camera-based 3D Object
 Detection*, [Sections 4-5](https://arxiv.org/pdf/2301.10766). The reference studies
 pixel and patch attacks with classification and localization objectives. Its
-relative localization-robustness findings motivate testing both objectives;
+relative localization-robustness findings motivated the historical patch study;
 they do not establish robustness for this local model. The protocol below is a
 documented adaptation, not an exact reproduction of the reference experiments.
+
+### Active scope — classification PGD and sanitization
+
+Use the completed `pgd-full-gradient-evaluation-20261024` classification corpus
+as the primary adversarial dataset for sanitization. Preserve its frozen epoch-16
+detector, 120 evaluation scenes / 4,814 frames, CAM_FRONT support, epsilon 5/255,
+step 0.5/255, 80 updates, one random start, seed 42, FP32, full current-frame
+decoder gradients and isolated clean history. Its replay verification is complete.
+
+Patch and localization attack implementations and dedicated artifacts are removed.
+Classification PGD remains supported, including its shared temporal protocols.
+Preserve saved PGD schemas and mixed historical PGD provenance. Normal detector
+localization metrics are unchanged.
+
+Proceed to Phase 13 identity sanitization and paired evaluation using saved PGD.
+Optional Phase 12 burst/continuous classification PGD can later assess temporal
+memory and recovery; do not launch another corpus merely to begin sanitization.
+The isolated corpus alone does not establish continuous-deployment or adaptive
+defended robustness. Finite-budget PGD is an experimental baseline, not a proof
+of worst-case robustness.
 
 ### Frozen baseline and scene partitions
 
@@ -1116,7 +1136,7 @@ including the clean input. Run the detector in evaluation mode with frozen
 parameters and BatchNorm statistics. Do not use an optimizer to update weights.
 Do not differentiate through the no-gradient prediction decoder.
 
-For corrected-gradient PGD and patch experiments, explicitly select
+For corrected-gradient PGD experiments, explicitly select
 `decoder_gradient_policy='full'` to retain current-frame decoder reference
 derivatives. This preserves forward values and frozen detector weights; previous
 BEV history remains detached. Keep `detached` for historical experiment
@@ -1126,55 +1146,6 @@ Record empty-target, ineffective-attack, and nonfinite-failure statuses explicit
 Keep scheduled samples in evaluation, including unsuccessful attacks; fail or
 clearly mark incomplete runs rather than silently dropping numerical failures.
 Include bounded random noise as a control.
-
-### Patch attack contract
-
-Attack support and objective are independent configuration choices. Evaluate
-pixel classification, pixel localization, patch classification, and patch
-localization as separately identified conditions.
-
-Start with object-centered digital patches:
-
-1. Select one eligible object deterministically and record its annotation and
-   instance tokens. Localization tests require an initially correct detection.
-2. Project its 3D box into selected camera views using existing geometry helpers.
-   Positive depth and image intersection establish projection eligibility, not
-   actual visibility through occluders.
-3. Place a rectangular mask around the projected object center, with dimensions
-   proportional to its projected image rectangle. Clip to the image and record
-   invalid or empty placements explicitly.
-4. Fix the mask during optimization and optimize RGB content inside it only.
-
-Use the compositing rule:
-
-```text
-adversarial_image = (1 - mask) * clean_image + mask * patch
-```
-
-The patch may use the full RGB range. Its primary budget is spatial extent;
-outside-mask pixels remain unchanged. Define linear scale `s` explicitly:
-patch width and height are each `s` times the projected object rectangle.
-Start with `s` in `[0.1, 0.2, 0.3, 0.4]`; the unclipped relative area is `s**2`.
-Record actual pixel area, camera-image area fraction, clipping, and any rounding
-or minimum-size policy. Later multi-object attacks must cap total patched area.
-
-Reuse the classification objective with masked gradients. For localization,
-start with planar center error in meters and add a separate wrap-safe orientation
-objective. Document weights before introducing a combined objective. Do not
-include velocity, which the frozen checkpoint does not predict.
-
-For object-specific localization, establish the clean query/target association
-and hold it fixed during optimization. Evaluate final decoded detections, not
-only that query: another query may still detect the target. Report target
-survival and localization error together. A disappeared detection is a detection
-failure, not an omitted observation that improves mean localization error.
-
-Compare optimized patches against random-texture and constant-color patches
-with identical masks to separate adversarial effects from ordinary occlusion.
-
-The same object may receive jointly optimized patches in multiple eligible
-camera views. Independent view textures are allowed for the initial digital
-attack. Physical consistency requires a future explicit 3D surface and renderer.
 
 ### Temporal attack and memory contract
 
@@ -1203,16 +1174,6 @@ Preserve scene-boundary and sample-chain-gap resets, reject repeated/decreasing
 timestamps, and record warmup and attack intervals. A scene may start without
 history; any clean warmup must be explicit rather than an undocumented advantage.
 
-For temporal patches, follow the selected object's instance token and recompute
-placement as it moves. Log visibility gaps without silently switching objects.
-Distinguish:
-
-- reoptimized digital patches whose content may change at every frame
-- persistent textures learned on development scenes and frozen for evaluation
-
-Optimizing a texture over an entire evaluation clip is a separate offline,
-future-aware threat model. It must not be labeled as the initial causal attack.
-
 ### Clean, adversarial, and sanitizer comparison
 
 Evaluate four arms with identical checkpoint, samples, frame ordering, label
@@ -1228,6 +1189,12 @@ clean observations                  -> sanitizer -> detector
 Each arm owns independent temporal state. In continuous evaluation, sanitized
 history must come from that arm's processed observations, never borrowed clean
 or adversarial BEV. Replay the same saved attacks for fair sanitizer comparisons.
+
+The initial PGD comparison retains the saved isolated clean-history protocol:
+each frame's candidates use the declared fixed clean prehistory. Sanitized
+candidates do not update another arm's memory. Carrying processed history through
+successive attacked frames defines a separate temporal experiment and must not
+be presented as the original isolated comparison.
 
 The sanitizer interface may consume current images, calibration, previous state,
 and available auxiliary sensor metadata. Record any use of LiDAR. It may return
@@ -1262,13 +1229,11 @@ Keep original nuScenes data immutable. Use this artifact layout:
 ```text
 configs/adversarial/
     pgd.yaml
-    patch.yaml
     scenes.json
 data/adversarial/<experiment>/<attack_id>/
     manifest.json
     records.jsonl
     perturbations/<scene_token>/<sample_token>.npz
-    patches/
 logs/adversarial/<experiment>/<run_id>/
     config.json
     environment.json
@@ -1283,17 +1248,15 @@ outputs/adversarial/<experiment>/<run_id>/
 ```
 
 Store FP32 perturbations for attacked cameras only; clean-camera deltas are
-implicit zeros. Reconstruct against deterministic resized clean inputs. Preserve
-patch textures, masks, placement, instance identity, and realized area so replay
-does not depend on visualization exports. JPEG and video are not canonical attack
-artifacts. Validate bounds and prediction equivalence after serialization.
+implicit zeros. Reconstruct against deterministic resized clean inputs. JPEG and
+video are not canonical attack artifacts. Validate bounds and prediction equivalence after serialization.
 
 Record source sample/camera tokens and image hashes, checkpoint/preprocessing
 hashes, configuration, seed, objective, temporal protocol, predecessor relations,
 selected iteration/restart, attack status, and measured perturbation statistics.
 Keep large generated artifacts out of Git and retain small configuration and
-provenance records. Attack masks belong with their attack artifacts; future
-sanitizer calibration manifests remain under `calibrations/`.
+provenance records. Future sanitizer calibration manifests remain under
+`calibrations/`.
 
 Benchmark storage before full generation: an uncompressed FP32 delta at
 `450 x 800` costs about 4.32 MB per camera or 25.92 MB for all six cameras per
@@ -1306,13 +1269,10 @@ New implementation files:
 - `src/configs/attack_config.py`: validated attack and experiment settings
 - `src/attacks/__init__.py`: attack package exports
 - `src/attacks/pgd.py`: input-gradient optimization, projection, and restarts
-- `src/attacks/objectives.py`: classification and localization objectives
-- `src/attacks/patch.py`: masked optimization and texture constraints
-- `src/attacks/patch_geometry.py`: projection-based placement and area accounting
+- `src/attacks/objectives.py`: final-decoder classification objective
 - `src/engine/adversarial.py`: frozen experiment identity and clean reference evaluation
 - `src/engine/adversarial_corpus.py`: PGD diagnostics, generation, and replay
 - `src/engine/adversarial_workflow.py`: development sweeps, selection, and reporting
-- `src/engine/patch_evaluation.py`: shared single-frame and multi-scene patch evaluation
 - `src/engine/observation_processing.py`: sanitizer interface and identity adapter
 - `src/utils/data/adversarial_dataset.py`: artifact validation, storage, and replay
 - `scripts/generate_adversarial.py`: diagnostic, corpus, replay, report-phases,
@@ -1546,12 +1506,12 @@ selection.
 3. Add isolated-frame, burst, and continuous chronological generation.
 4. Implement artifact serialization, provenance validation, and scene-level resume.
 5. Compare iteration counts, budgets, and restarts on development scenes.
-6. Add separately configured planar-center and orientation attack objectives.
+6. Preserve saved classification-PGD replay and provenance compatibility.
 
 Do not generate the full corpus before attack strength and replay equivalence
 are established. Retain failed/ineffective attacks in reported coverage.
 
-The full primary PGD evaluation completed generation and replay verification on
+The historical detached-gradient PGD evaluation completed generation and replay verification on
 4,814 keyframes from 120 evaluation scenes. Frozen development-selected settings
 use front-camera classification PGD, an RGB Linf budget of 5/255, step size
 0.5/255, 80 iterations, one random start, and isolated clean temporal history.
@@ -1561,86 +1521,52 @@ verified all saved predictions and exact aggregate metric agreement. Authoritati
 reports are `metrics.json` and `replay_verification.json` under
 `outputs/adversarial/bevformer_r50_epoch16/pgd-primary-phase10-20261011-evaluation/`.
 
-### Phase 11: Single-frame patch attacks
+The corrected full-gradient primary corpus also completed generation and independent
+replay on the same 4,814 frames. Prepared-box mAP is 0.283382 clean, 0.281008 random
+noise and 0.083919 PGD. Authoritative reports are `metrics.json` and
+`replay_verification.json` under
+`outputs/adversarial/bevformer_r50_epoch16/pgd-full-gradient-evaluation-20261024/`.
+Use this corpus for the active sanitizer baseline; preserve the historical result
+under its separate gradient-policy label.
 
-1. Implement deterministic target selection and fixed projection-based masks.
-2. Add classification and localization patch objectives using shared optimization
-   and objective code.
-3. Verify mask bounds, size conventions, clipping, and exact outside-mask identity.
-4. Test single-camera and jointly optimized multi-camera patches.
-5. Compare optimized, random-texture, and constant-color patches with equal masks.
-6. Report target detection survival alongside localization errors and global mAP.
+### Phase 11: Retired attack branch
 
-Steps 1-2 provide projection masks in `src/attacks/patch_geometry.py` and shared
-classification/localization objectives plus masked optimization in
-`src/attacks/patch.py`. Localization binds only the selected object's clean
-query; classification retains the full-frame final classification loss. Patch
-optimization reuses PGD with fixed spatial support and full `[0, 1]` RGB bounds.
-Optimization defaults remain provisional until development-data calibration.
+Patch and localization attack code, configuration, tutorials, and dedicated
+artifacts were removed by user request. Classification PGD is the only supported
+attack objective. Preserve classification-PGD compatibility and historical
+provenance; do not schedule this phase or revive its old commands.
 
-Step 3 verification covers all four planned scales, viewport edges, subpixel
-rounding, full box rotations, and fixed-mask ownership during optimization.
+### Phase 12: Optional temporal classification PGD — deferred
 
-Step 4 is implemented in `src/engine/patch_evaluation.py`, with CLI
-`scripts/diagnose_patch.py` and default `configs/adversarial/patch.yaml`.
-Enumerate non-cone clean-matched candidates before deterministic target selection.
-The `front` policy requires front support only; `all_cameras` requires any view;
-`paired` searches all candidates for front plus another view and pins that target
-across both arms. Selection never uses attack outcomes. The explicit
-`legacy_paired` policy preserves the historical first-front-target gate for old
-configurations and reports. Every experiment rebuilds clean chronological history.
-Independent textures are saved with masks; RGB replay is exact and replayed
-detector outputs are checked. Every trial keeps
-outside-mask pixels, model state, and committed temporal history unchanged.
+This is not a gate before Phase 13.
 
-Step 5 extends the same diagnostic with equal-mask random-texture and
-constant-color controls through `build_patch_controls` in `src/attacks/patch.py`.
-The random control uses one local seeded uniform RGB draw, shared across
-objectives and overlapping camera support; with random starts it matches the
-first optimizer initialization. No control is selected by its objective.
-`patch.constant_color` in the existing YAML specifies RGB, defaulting to gray
-`[0.5, 0.5, 0.5]`. Equal-mask comparisons apply within each camera arm, not
-between front and joint arms with different total areas. The report retains
-the optimized-arm keys and adds control artifacts, replay checks, and paired
-objective differences.
-
-Step 6 adds `evaluate_patch_scenes` and `summarize_patch_records` in
-`src/engine/patch_evaluation.py`, reusing the diagnostic's frame execution.
-Use `scripts/diagnose_patch.py --scenes ...` or the existing patch YAML's
-optional `schedule.scenes` list. Omit `frame_indices` (or set it to null) for
-complete scenes; explicit indices score only those frames while retaining all
-preceding clean history. Trials never commit attacked memory. Frame seeds are
-sample-token-derived and independent of execution order. Ineligible frames
-remain clean in all arms; conditional target metrics use the declared policy's
-eligible population and count disappearances explicitly. Pooled mAP uses all
-scheduled predictions, not an average of frame/scene mAP. This is the existing
-prepared-ego-box protocol, not official full-validation NDS. Each run writes
-per-frame predictions, hashed report references, replayable eligible patches,
-`metrics.json`, and `summary.csv`. Existing run directories are rejected;
-resume is not yet supported. Keep full-scene coverage distinct from the small
-explicit-frame checks, and do not interpret low attack eligibility as robustness.
-
-### Phase 12: Temporal patches and the frozen evaluation corpus
-
-1. Track patch targets by instance token and record visibility gaps.
-2. Add framewise reoptimization and separately labeled persistent textures.
-3. Exercise burst and continuous attacks with state committed only once per frame.
-4. Freeze development-selected settings and generate the evaluation corpus.
-5. Export synchronized clean/adversarial camera and BEV videos plus paired metrics.
+1. If temporal-memory claims become necessary, verify the existing burst and
+   continuous classification-PGD paths on development scenes.
+2. Hold preceding BEV fixed during current-frame optimization; commit only the
+   selected observation into each arm's own history, with scene/gap resets.
+3. Measure degradation during the attack and recovery afterward. Freeze schedules
+   on development data before generating any separately named evaluation corpus.
+4. Generate new perturbations against the appropriate attacked history when
+   evaluating causal temporal PGD. Replaying isolated perturbations through
+   continuous memory is a transferred-input experiment, not equivalent generation.
 
 ### Phase 13: Sanitizer integration and adaptive evaluation
 
-1. Implement the observation-processing interface and verify identity behavior.
+This is the next active phase, using the verified full-gradient classification
+PGD corpus. Additional localization or patch work is not required.
+
+1. Implement the observation-processing interface and verify identity behavior
+   on saved PGD, including identical inputs, predictions, state and metrics.
 2. Integrate the real sanitizer using only inference-available inputs.
 3. Evaluate clean, adversarial, sanitized-adversarial, and sanitized-clean arms
    with independent temporal states and the same saved adversarial inputs.
-4. Measure benign cost, attack recovery, and recovery after attack bursts.
+4. Measure benign cost and recovery under the declared isolated protocol first;
+   recovery after attack bursts belongs to the optional temporal extension.
 5. Add attacks against the full defended pipeline before claiming adaptive
    white-box robustness.
 
-Native-resolution attacks, joint sequence optimization, physical 3D patch
-rendering, and broader universal-patch studies are later experiments. Do not
-silently introduce them into the initial digital, causal threat model.
+Native-resolution attacks and joint sequence optimization are separate
+experiments. Do not silently introduce them into the digital, causal threat model.
 
 ---
 
@@ -1688,15 +1614,10 @@ For adversarial generation and sanitization evaluation, also test:
 - zero-budget pixel attacks reproduce clean inputs and predictions
 - finite input gradients with unchanged model parameters and BatchNorm buffers
 - RGB bounds, per-camera `Linf` limits, and unchanged unselected cameras
-- masked patch updates preserve all outside-mask pixels
-- projection eligibility, clipping, linear-scale versus area accounting, and
-  multi-view targeting without duplicate 3D annotations
-- fixed localization associations and final decoded target-survival evaluation
-- empty targets, absent eligible patches, ineffective attacks, and explicit
-  handling of nonfinite objectives or gradients
+- empty targets, ineffective attacks, and explicit handling of nonfinite
+  objectives or gradients
 - candidate iterations do not mutate history; selected frames commit once
 - scene/gap resets and isolated, burst, and continuous state behavior
-- instance tracking, visibility gaps, and persistent-texture replay
 - serialization preserves perturbations, budgets, and evaluated predictions
 - provenance mismatch rejection and deterministic resume without duplicate records
 - identity sanitization reproduces unsanitized inputs, predictions, and metrics
@@ -1917,9 +1838,8 @@ ReturnType
   `from src.utils.data import open_board`, not
   `from src.utils.data.board_contract import open_board`.
 - For imports from a module in the same folder, use its implementation filename
-  directly. For example, in `src/attacks/patch_geometry.py`, use
-  `from .localization import match_clean_targets`, not
-  `from . import match_clean_targets`. Prefer relative imports inside `src/`.
+  `from .pgd import projected_gradient_ascent`, not
+  `from . import projected_gradient_ascent`. Prefer relative imports inside `src/`.
   These rules also apply to scripts, tests, notebooks, and documentation examples.
 - Direct imports from explicitly private modules whose filename starts with `_`
   are allowed, for example `from tests._http import request`. An underscore on

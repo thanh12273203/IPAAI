@@ -1,6 +1,4 @@
 from .attack_config import (
-    PatchDiagnosticConfig,
-    PatchPlacementConfig,
     PGDConfig,
     PGDCorpusConfig,
     PGDDiagnosticConfig,

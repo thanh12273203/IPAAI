@@ -6,7 +6,7 @@ import shutil
 import time
 from dataclasses import asdict, replace
 from pathlib import Path
-from typing import Any, Dict, List, Tuple, Union
+from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
 
 import numpy as np
 
@@ -18,11 +18,8 @@ from .evaluator import BEVFormerInference
 from .temporal import TemporalBEVCandidate, TemporalBEVState
 from ..attacks import (
     FinalClassificationObjective,
-    FixedLocalizationObjective,
     bounded_random_noise,
-    evaluate_localization_targets,
-    projected_gradient_ascent,
-    summarize_localization
+    projected_gradient_ascent
 )
 from ..configs import LossConfig, PGDConfig, PGDCorpusConfig, PGDDiagnosticConfig, PGDSweepConfig
 from ..contracts import BEVBatch
@@ -116,7 +113,12 @@ def _setup(config: Union[PGDCorpusConfig, PGDSweepConfig]) -> Tuple[Dict[str, An
     return source, partition, inference, transform
 
 
-def generate_adversarial_corpus(config: PGDCorpusConfig, run_name: str, resume: bool = False) -> Path:
+def generate_adversarial_corpus(
+    config: PGDCorpusConfig,
+    run_name: str,
+    resume: bool = False,
+    scene_names: Optional[Sequence[str]] = None
+) -> Path:
     """
     Generate complete scenes with isolated, burst, or continuous temporal PGD.
 
@@ -129,6 +131,8 @@ def generate_adversarial_corpus(config: PGDCorpusConfig, run_name: str, resume: 
     resume : bool
         Verify and reuse completed scenes. Interrupted scenes restart from frame
         zero with sample-derived seeds; conflicting configurations are rejected.
+    scene_names : Sequence[str], optional
+        Complete scenes assigned to this worker from the frozen subset.
 
     Returns
     -------
@@ -161,6 +165,13 @@ def generate_adversarial_corpus(config: PGDCorpusConfig, run_name: str, resume: 
 
     source, partition, inference, transform = _setup(config)
     references = partition[f'{config.evaluation.subset}_scenes']
+    if scene_names is not None:
+        available = {scene['name'] for scene in references}
+        if not scene_names or len(set(scene_names)) != len(scene_names) or not set(scene_names) <= available:
+            raise ValueError("Worker scenes must be unique, nonempty members of the frozen subset.")
+
+        references = [scene for scene in references if scene['name'] in scene_names]
+
     dataset, model = inference.dataset, inference.model
     scenes = {
         scene['token']: [i for i, token in enumerate(dataset.sample_tokens) if dataset.samples[token]['scene_token'] == scene['token']]
@@ -296,18 +307,6 @@ def _generate_scenes(
 
             versions = {name: value._version for name, value in model.state_dict(keep_vars=True).items()}
 
-            frame_criterion = criterion
-            if attack.objective != 'classification':
-                with torch.no_grad():
-                    clean_output = _candidate(model, states['clean'], batch, rgb, transform).output
-                    frame_criterion = FixedLocalizationObjective(
-                        clean_decoded=model.detection_head.decode(clean_output)[0],
-                        targets=batch['targets'][0],
-                        center_range=inference.data_config.center_range,
-                        objective=attack.objective,
-                        match_distance=attack.localization_match_distance
-                    )
-
             def objective(value: Tensor) -> Tensor:
                 proposed = _candidate(
                     model,
@@ -317,18 +316,15 @@ def _generate_scenes(
                     transform,
                     decoder_gradient_policy=attack.decoder_gradient_policy
                 )
-                return frame_criterion(proposed.output, batch['targets'])
+                return criterion(proposed.output, batch['targets'])
 
             if scheduled:
-                no_eligible = isinstance(frame_criterion, FixedLocalizationObjective) and not frame_criterion.associations
                 result = projected_gradient_ascent(
                     rgb=rgb,
                     objective=objective,
-                    config=replace(attack, epsilon=0.) if no_eligible else attack,
+                    config=attack,
                     empty_targets=len(batch['targets'][0]['labels']) == 0
                 )
-                if no_eligible:
-                    result = replace(result, status='no_eligible_targets')
 
                 observations = {'pgd': result.rgb, 'random_noise': bounded_random_noise(rgb, attack)}
                 diagnostics = {
@@ -363,13 +359,6 @@ def _generate_scenes(
             for arm in ('pgd', 'random_noise'):
                 replayed[arm] = replay_adversarial_observation(root, sample, record, arm)['images'].to(device)
                 torch.testing.assert_close(replayed[arm], observations[arm], rtol=0, atol=0)
-
-            if isinstance(frame_criterion, FixedLocalizationObjective):
-                record['localization'] = {
-                    'objective': attack.objective,
-                    'match_distance': attack.localization_match_distance,
-                    'associations': frame_criterion.associations
-                }
 
             record['predictions'] = {}
             record['targets'] = {key: batch['targets'][0][key].cpu().tolist() for key in ('boxes', 'labels')}
@@ -424,27 +413,14 @@ def _summarize(records: List[Dict[str, Any]], provenance: Dict[str, Any]) -> Dic
             )
 
     arms = {arm: metric.compute() for arm, metric in metrics.items()}
-    localization = {}
-    selected = [record for record in records if 'localization' in record]
-    if selected:
-        for arm in arms:
-            localization[arm] = summarize_localization([
-                evaluate_localization_targets(
-                    _prediction_tensors(record['predictions'][arm]),
-                    _prediction_tensors(record['targets']),
-                    record['localization']['associations'],
-                    record['localization']['match_distance']
-                )
-                for record in selected
-            ])
-
     clean = arms['clean']['mAP']
     drop = clean - arms['pgd']['mAP']
     return {
         'status': 'complete',
         'provenance': provenance,
         'arms': arms,
-        'localization': localization,
+        # Preserve the historical classification report schema for exact replay.
+        'localization': {},
         'no_eligible_target_samples': sum(record['attack_status'] == 'no_eligible_targets' for record in records),
         'mAP_drop': drop,
         'relative_mAP_drop': drop / clean if clean > 0 else None,
@@ -594,12 +570,18 @@ def verify_adversarial_corpus(config: PGDCorpusConfig, run_name: str) -> Path:
     report = _summarize(replay_records, replay.manifest['provenance'])
     original = json.loads((Path(config.evaluation.output_dir) / run_name / 'metrics.json').read_text(encoding='utf-8'))
     if _json_payload(report['localization']) != _json_payload(original.get('localization', {})):
-        raise ValueError("Replay localization metrics differ from generation metrics.")
+        raise ValueError("Replay legacy report metadata differs from generation metrics.")
     if _json_payload(report['arms']) != _json_payload(original['arms']):
         raise ValueError("Replay metrics differ from generation metrics.")
 
     destination = Path(config.evaluation.output_dir) / run_name / 'replay_verification.json'
-    _write_json(destination, {'status': 'complete', 'num_samples': len(replay), 'predictions_verified': True, 'metrics_match_exactly': True})
+    _write_json(destination, {
+        'status': 'complete',
+        'num_samples': len(replay),
+        'records_sha256': artifact_sha256(root / 'records.jsonl'),
+        'predictions_verified': True,
+        'metrics_match_exactly': True
+    })
     return destination
 
 
@@ -681,16 +663,6 @@ def run_pgd_diagnostic(config: PGDDiagnosticConfig, run_name: str) -> Path:
             decoder_gradient_policy=config.attack.decoder_gradient_policy
         )
 
-    if config.attack.objective != 'classification':
-        with torch.no_grad():
-            criterion = FixedLocalizationObjective(
-                clean_decoded=model.detection_head.decode(candidate(rgb).output)[0],
-                targets=batch['targets'][0],
-                center_range=inference.data_config.center_range,
-                objective=config.attack.objective,
-                match_distance=config.attack.localization_match_distance
-            )
-
     def objective(value: Tensor) -> Tensor:
         return criterion(candidate(value).output, batch['targets'])
 
@@ -714,15 +686,12 @@ def run_pgd_diagnostic(config: PGDDiagnosticConfig, run_name: str) -> Path:
     started = time.perf_counter()
     before = {name: tensor._version for name, tensor in model.state_dict(keep_vars=True).items()}
     try:
-        no_eligible = isinstance(criterion, FixedLocalizationObjective) and not criterion.associations
         result = projected_gradient_ascent(
             rgb=rgb,
             objective=objective,
-            config=replace(config.attack, epsilon=0.) if no_eligible else config.attack,
+            config=config.attack,
             empty_targets=len(batch['targets'][0]['labels']) == 0
         )
-        if no_eligible:
-            result = replace(result, status='no_eligible_targets')
 
         noise = bounded_random_noise(rgb, config.attack)
         selected_cameras = [CAMERA_CHANNELS.index(name) for name in config.attack.cameras]
@@ -758,13 +727,6 @@ def run_pgd_diagnostic(config: PGDDiagnosticConfig, run_name: str) -> Path:
                     'prediction_count': len(decoded[0]['boxes']),
                     'linf': float((value - rgb).abs().max())
                 }
-                if isinstance(criterion, FixedLocalizationObjective):
-                    arms[name]['localization'] = evaluate_localization_targets(
-                        predictions=decoded[0],
-                        targets=batch['targets'][0],
-                        associations=criterion.associations,
-                        match_distance=config.attack.localization_match_distance
-                    )
 
                 predictions[name] = {key: value.cpu().tolist() for key, value in decoded[0].items()}
 

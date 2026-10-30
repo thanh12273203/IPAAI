@@ -11,6 +11,7 @@ from src.engine import (
     generate_adversarial_corpus,
     report_adversarial_phases,
     report_pgd_repeats,
+    run_parallel_pgd_corpus,
     run_pgd_diagnostic,
     run_pgd_evaluation_workflow,
     run_pgd_sweep,
@@ -23,6 +24,7 @@ def parse_args() -> argparse.Namespace:
     commands = parser.add_subparsers(dest='command', required=True)
     descriptions = {
         'diagnostic': "Compare one development frame against clean and random-noise controls",
+        'parallel-corpus': "Generate complete scene shards on several GPUs and verify replay",
         'corpus': "Generate complete scene corpora, optionally resuming completed scenes",
         'replay': "Verify predictions and metrics from a completed corpus",
         'report-phases': "Report attack and recovery phases from saved corpus predictions",
@@ -49,8 +51,11 @@ def parse_args() -> argparse.Namespace:
             required=command in ('replay', 'report-phases', 'workflow'),
             help="Run identifier; required when reading existing results"
         )
-        if command in ('corpus', 'sweep', 'workflow'):
+        if command in ('corpus', 'parallel-corpus', 'sweep', 'workflow'):
             subparser.add_argument('--resume', action='store_true', help="Verify and reuse completed work")
+        if command == 'parallel-corpus':
+            subparser.add_argument('--devices', nargs='+', required=True, help="Distinct CUDA worker devices")
+
         if command == 'workflow':
             subparser.set_defaults(device='cuda:1')
             subparser.add_argument('--tolerance', type=float, default=0.005, help="Predeclared mAP tolerance for settings selection")
@@ -71,7 +76,8 @@ def main(
     tolerance: float = 0.005,
     roots: Optional[List[Path]] = None,
     output_path: Optional[Path] = None,
-    baseline: str = 'baseline_20'
+    baseline: str = 'baseline_20',
+    devices: Optional[List[str]] = None
 ) -> None:
     if command == 'report-repeats':
         if roots is None or output_path is None:
@@ -91,7 +97,7 @@ def main(
                 config = PGDDiagnosticConfig.load(config_path)
             elif command == 'sweep':
                 config = PGDSweepConfig.load(config_path)
-            elif command in ('corpus', 'replay', 'report-phases'):
+            elif command in ('corpus', 'parallel-corpus', 'replay', 'report-phases'):
                 config = PGDCorpusConfig.load(config_path)
             else:
                 raise ValueError(f"Unknown PGD operation: {command}")
@@ -106,6 +112,8 @@ def main(
                 result = run_pgd_diagnostic(config, run_name)
             elif command == 'sweep':
                 result = run_pgd_sweep(config, run_name, resume=resume)
+            elif command == 'parallel-corpus':
+                result = run_parallel_pgd_corpus(config, run_name, devices or [], resume=resume)
             elif command == 'corpus':
                 result = generate_adversarial_corpus(config, run_name, resume=resume)
             elif command == 'replay':
