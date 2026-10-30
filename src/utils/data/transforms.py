@@ -126,7 +126,9 @@ class ImagePreprocessor:
         Tuple[Tensor, Tensor]
             Resized FP32 RGB in `[0, 1]` and resized FP32 intrinsics. Leading
             dimensions and camera order are preserved; inputs are not modified.
-            Apply perturbations to these RGB values, then call `normalize`.
+            Bilinear roundoff outside the uint8 source range is clamped here.
+            Apply perturbations afterward, then call `normalize`, which still
+            rejects out-of-range observations without clamping them.
         """
         if images.ndim < 3 or images.shape[-3] != 3 or images.dtype != torch.uint8:
             raise ValueError("Images must be uint8 RGB tensors shaped `[..., 3, H, W]`.")
@@ -151,6 +153,8 @@ class ImagePreprocessor:
                 align_corners=False,
                 antialias=True
             )
+            # Positive bilinear weights preserve the source range in exact arithmetic.
+            rgb = rgb.clamp(0, 1)
             rgb = rgb.reshape(*images.shape[:-3], 3, *self.output_size)
 
         return rgb, scaled_intrinsics

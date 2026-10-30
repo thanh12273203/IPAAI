@@ -3,6 +3,9 @@
 Original findings remain unchanged in [AUDIT_REPORT.md](AUDIT_REPORT.md).
 Current execution order and artifact pointers are in [TASKS.md](../../TASKS.md).
 Do not treat old proposed work or historical status text as current instructions.
+The scope decisions below supersede historical patch and AUD-006 implementation
+plans when merging debugging branches; do not restore that work without a new
+explicit user request.
 
 ## Completed or Intentional Findings
 
@@ -30,12 +33,23 @@ infrastructure; P3 is investigation/documentation without an established defect.
 
 | Finding ID | Assessment | Priority | Proposed correction | Required regression tests | Current status | Commit SHA |
 | --- | --- | --- | --- | --- | --- | --- |
-| AUD-006 | Plausible but unverified pixel-center discrepancy; current resize rule intentional | P3 | Establish calibration/raster convention before a versioned change | Independent landmarks through resize and full projection chain | Investigation pending; no geometry change authorized by this sequence | |
+| AUD-006 | Integer-center convention offset; frozen direct scaling intentional | P3 | Retain existing geometry; no correction planned | Existing projection coverage retained | Correction declined after small mixed clean-development changes; experiment code/tests/artifacts removed by user request | |
+| RGB-range follow-up | Confirmed FP32 resize roundoff rejects valid uint8 inputs | P2 | Clamp the bilinear resize result to its source range; keep observation normalization strict | Saturated images at 450×800, 64×112 and 32×64; strict invalid-input rejection; three real-data regressions | Implemented; focused and real-data tests pass | |
 | AUD-011 | Intentional diagnostic metrics; official parity unverified | P1 before official benchmark claims; otherwise P3 | Keep diagnostic labels; separately validate official export/filtering/frames | Same-population official evaluator comparison | Parity pending; NDS/mAVE/mAAE unavailable | |
 | AUD-012, including AUD-001 empirical impact | Confirmed evidence gap; attack sufficiency unverified | P1 before robustness/convergence claims | Bounded development confirmation with corrected gradients; freeze settings before regeneration | Paired histories/controls/seeds; objective trajectories; detection outcomes; evidence-driven schedule probes | Full-gradient PGD generation/replay complete and selected for sanitization; convergence remains unverified; patch/localization branch removed | |
 | AUD-013 | Historical patch replay finding; affected branch removed by request | Retired | No implementation work remains in active scope | Classification PGD replay must remain unchanged during removal | Previous verification is historical; patch code and dedicated artifacts removed, no integration pending | |
 
 ## Active Evidence and Decisions
+
+The separate RGB failure reproduces on saturated uint8 images: small-resolution
+FP32 bilinear outputs reach `1 + 3 * float32_epsilon`. Clipping occurs only in
+`resize_rgb`, before perturbations; `normalize` still rejects even tiny externally
+supplied violations. In-range resize values and intrinsic matrices are unchanged.
+Before geometry rollback, 158 geometry/data/adversarial tests passed (four training CLI cases
+deselected), plus seven real-data cases including all three formerly failing tests
+and real-image calibration/resize checks. Two consecutive saved evaluation frames
+also passed fresh GPU replay for clean/noise/PGD predictions; their pre/post resize
+RGB and intrinsics matched bitwise at 450×800. No notebooks were executed.
 
 The detector is the frozen epoch-16 checkpoint; SHA256
 `62771c91952ad4524107ab3e71d370b439202484152ac6dc5d11236a574fe4fb`.
@@ -60,12 +74,24 @@ provenance. Preserve shards referenced by canonical attack records.
 
 The verified full-gradient classification PGD corpus is the sanitizer baseline.
 Patch/localization code, configuration, tutorial cells and dedicated artifacts
-are removed by user request; temporal patches are no longer planned. Phase 13
+are removed by user request; patch/localization and temporal-patch work is cancelled,
+not awaiting implementation or integration. Phase 13
 identity sanitization is next. Optional burst/continuous classification PGD
 remains available. AUD-012 still limits worst-case/adaptive robustness claims.
 
 Classification-PGD compatibility and mixed PGD provenance are preserved.
+Keep inert legacy PGD metadata such as `localization_match_distance` and empty
+`localization` report fields for saved-corpus compatibility. Ordinary detection
+localization metrics remain supported. AUD-012 does not authorize reopening the
+cancelled patch study; AUD-013 is retired with its affected branch.
 Historical audit/verification documents are unchanged;
 references there to deleted patch payloads no longer support replay. Removing the
 branch does not fix its historical projected-mask limitation or certify its results.
 No patch source integration or commit remains pending.
+
+AUD-006's pixel-center experiment, opt-in API/CLI, dedicated tests, configuration
+and generated reports/logs were removed by user request. The original direct-scaling
+geometry remains; the convention offset is a known limitation, not a repaired defect.
+Do not restore the correction when merging. The independent RGB-range clamp and
+strict normalization regression tests are retained. Neither this rollback nor patch
+retirement requires detector retraining or regeneration of the existing PGD corpus.

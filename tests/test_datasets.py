@@ -14,6 +14,7 @@ from PIL import Image
 from nuscenes.utils.splits import create_splits_scenes
 
 import torch
+import torch.nn.functional as F
 from torch.utils.data import Dataset, Subset
 
 from src.configs import BEVFormerTrainConfig, DataConfig, ModelConfig
@@ -76,6 +77,27 @@ def test_resize_normalizes_rgb_and_preserves_leading_axes() -> None:
     assert torch.equal(images, original_images)
     assert torch.equal(intrinsics, original_intrinsics)
     assert torch.equal(transform(images, intrinsics)[0], output)
+
+
+@pytest.mark.parametrize('output_size', [(450, 800), (64, 112), (32, 64)])
+def test_uint8_resize_preserves_rgb_bounds_and_in_range_values(output_size: Tuple[int, int]) -> None:
+    images = torch.tensor([0, 128, 255], dtype=torch.uint8).view(1, 3, 1, 1).expand(1, 3, 900, 1600)
+    transform = ImagePreprocessor(output_size)
+    raw = F.interpolate(
+        images.float() / 255,
+        size=output_size,
+        mode='bilinear',
+        align_corners=False,
+        antialias=True
+    )
+    rgb, _ = transform.resize_rgb(images, torch.eye(3)[None])
+    assert torch.isfinite(rgb).all()
+    assert rgb.min() >= 0 and rgb.max() <= 1
+    in_range = (raw >= 0) & (raw <= 1)
+    assert torch.equal(rgb[in_range], raw[in_range])
+    assert (rgb[raw > 1] == 1).all()
+    assert (rgb[raw < 0] == 0).all()
+    assert torch.isfinite(transform(images, torch.eye(3)[None])[0]).all()
 
 
 def test_intrinsic_scaling_uses_independent_height_width_ratios() -> None:

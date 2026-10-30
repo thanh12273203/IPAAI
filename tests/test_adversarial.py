@@ -75,7 +75,7 @@ def test_normalization_preserves_six_camera_input_gradients() -> None:
     assert rgb.grad is None
 
 
-@pytest.mark.parametrize('value', [float('nan'), 1.01])
+@pytest.mark.parametrize('value', [float('nan'), 1.01, 1 + torch.finfo(torch.float32).eps, -1e-8])
 def test_normalization_rejects_invalid_attack_pixels(value: float) -> None:
     rgb = torch.full((6, 3, 4, 8), 0.5)
     rgb[0, 0, 0, 0] = value

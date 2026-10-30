@@ -12,6 +12,9 @@ verified; no detector retraining is justified by the current evidence. Corrected
 attacks explicitly use full current-frame decoder gradients with detached history.
 The historical detached-gradient corpora remain separately labeled.
 
+RGB resize roundoff is corrected; strict normalization remains intact. The three
+real-data integration failures now pass, and sampled frozen-PGD replay is verified.
+
 The user selected the verified full-gradient classification PGD corpus as sufficient
 for the next sanitization stage. Patch/localization attack code and dedicated
 artifacts are removed by user request. Phase 13 identity sanitization
@@ -70,7 +73,8 @@ The historical audit report remains unchanged for the user's later review.
 
 - AUD-012: finite-budget degradation does not establish worst-case robustness;
   schedule/restart sufficiency remains unresolved. Tune on development only.
-- AUD-006: investigate pixel-center/raster conventions before any geometry change.
+- AUD-006: geometry correction declined after a small mixed clean-development
+  result. The experiment is removed by user request; retain frozen direct scaling.
 - AUD-011: metrics are local diagnostics, not official nuScenes parity. NDS,
   velocity and attribute metrics remain unavailable for this checkpoint.
 - Reconcile remaining specification wording with intentional mean aggregation,
