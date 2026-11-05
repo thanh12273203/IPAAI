@@ -20,6 +20,13 @@ from .evaluator import (
     export_comparison_video,
     load_bevformer_inference
 )
+from .observation_processing import (
+    IdentityObservationProcessor,
+    InferenceObservation,
+    ObservationProcessor,
+    ProcessedObservation,
+    verify_identity_processing
+)
 from .overfit import (
     measure_overfit,
     overfit_report,

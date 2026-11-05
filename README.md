@@ -313,10 +313,28 @@ The matching workflow log contains `status.json` for progress inspection.
 Seeds alone do not guarantee bitwise-identical regenerated CUDA attacks;
 retain saved perturbations and replay verification for paired comparisons.
 
-### Next: sanitizer comparison with saved PGD
+### Identity verification and sanitizer comparison
 
-Implement an identity observation processor first and verify matching pixels,
-predictions, state and metrics. Integrate the real sanitizer using only
+Verify the identity observation processor on a chronological prefix of saved PGD:
+
+```bash
+python -m scripts.evaluate_robustness \
+  --config-path configs/adversarial/pgd_full_evaluation.yaml \
+  --corpus-name pgd-full-gradient-evaluation-20261024 \
+  --run-name identity-check --device cuda:1 --max-samples 2
+```
+
+Omit `--max-samples` to verify the complete corpus. Use a new run name each time.
+Reports label partial coverage and are written separately from the original
+corpus. Identity RGB, predictions, candidate/committed BEV and paired diagnostic
+metrics must match exactly; clean/noise/PGD predictions are also checked against
+saved records. Full replay compares all three reference arms with the original
+pooled metrics and binds its report to current source/configuration metadata.
+The processor receives only current RGB and calibration copies, without
+labels, attack annotations or clean reference images. This initial interface uses
+neither LiDAR nor previous-state input.
+
+Next, integrate the real sanitizer using only
 inference-available inputs, tuning on development scenes. Compare clean,
 attacked, sanitized-attacked and sanitized-clean observations on identical
 samples with the frozen attack-generation checkpoint.

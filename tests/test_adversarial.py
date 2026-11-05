@@ -3,7 +3,7 @@ import json
 import random
 from dataclasses import asdict
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Sequence, Tuple
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 from unittest.mock import patch
 
 import pytest
@@ -617,6 +617,7 @@ def corpus_setup(tmp_path: Path, sample_factory: Callable, monkeypatch: pytest.M
     setup = (source, partition, inference, ImagePreprocessor((2, 3), mean=(0, 0, 0), std=(1, 1, 1)))
     monkeypatch.setattr('src.engine.adversarial_corpus._setup', lambda config: setup)
     monkeypatch.setattr('src.engine.adversarial_workflow._setup', lambda config: setup)
+    monkeypatch.setattr('src.engine.observation_processing._setup', lambda config: setup)
     monkeypatch.setattr('src.engine.adversarial_corpus.FinalClassificationObjective', lambda *args: _CorpusObjective())
     monkeypatch.setattr('src.engine.adversarial_workflow.FinalClassificationObjective', lambda *args: _CorpusObjective())
     config = PGDCorpusConfig(
@@ -1138,3 +1139,129 @@ def test_scene_shards_reject_unknown_or_duplicate_selection(corpus_setup: Tuple)
     for selection in ([], ['a', 'a'], ['unknown']):
         with pytest.raises(ValueError, match='Worker scenes'):
             generate_adversarial_corpus(config, 'invalid', scene_names=selection)
+
+
+@pytest.mark.parametrize('limit', [2, None])
+def test_identity_replay_preserves_protocol_metrics_and_artifacts(
+    corpus_setup: Tuple,
+    monkeypatch: pytest.MonkeyPatch,
+    limit: Optional[int]
+) -> None:
+    from dataclasses import fields, replace
+
+    from src.engine import (
+        InferenceObservation,
+        ProcessedObservation,
+        generate_adversarial_corpus,
+        verify_identity_processing
+    )
+
+    config, dataset, _ = corpus_setup
+    generate_adversarial_corpus(config, 'original')
+    roots = [Path(directory) / 'original' for directory in (
+        config.artifact_dir, config.evaluation.output_dir, config.evaluation.logging_dir
+    )]
+    original = {path: path.read_bytes() for root in roots for path in root.rglob('*') if path.is_file()}
+    observed = []
+
+    def processor(observation: InferenceObservation) -> ProcessedObservation:
+        assert {item.name for item in fields(observation)} == {
+            'images', 'camera_intrinsics', 'camera_from_ego', 'ego_to_global'
+        }
+        assert not observation.images.requires_grad
+        observed.append(observation.images.mean().item())
+        # In-place processor edits must not corrupt evaluator calibration.
+        observation.camera_intrinsics.zero_()
+        observation.camera_from_ego.zero_()
+        observation.ego_to_global.zero_()
+        return ProcessedObservation(observation.images)
+
+    monkeypatch.setattr('src.engine.observation_processing.IdentityObservationProcessor', lambda: processor)
+    original_forward = _TemporalProbe.forward
+
+    def forward(model: _TemporalProbe, **kwargs: Any) -> Tuple[Dict[str, Tensor], Tensor]:
+        for key in ('camera_intrinsics', 'camera_from_ego', 'current_ego_to_global'):
+            assert kwargs[key].abs().sum() > 0
+
+        return original_forward(model, **kwargs)
+
+    monkeypatch.setattr(_TemporalProbe, 'forward', forward)
+    path = verify_identity_processing(config, 'original', 'identity', max_samples=limit)
+    report = json.loads(path.read_text())
+    count = limit or len(dataset.sample_tokens)
+    assert report['num_samples'] == count
+    assert report['full_corpus'] == (limit is None)
+    assert report['sample_tokens'] == dataset.sample_tokens[:count]
+    assert report['identity_pixels_predictions_state_metrics_exact']
+    assert report['saved_clean_pgd_metrics_match_exactly']
+    assert report['verified_prediction_arms'] == ['clean', 'random_noise', 'pgd']
+    assert report['saved_metrics_match_exactly']
+    assert report['arms']['random_noise']['num_samples'] == count
+    assert bool(report['historical_metrics_sha256']) == (limit is None)
+    logs = Path(config.evaluation.logging_dir) / 'identity'
+    assert report['source_metadata_sha256'] == hashlib.sha256((logs / 'source.json').read_bytes()).hexdigest()
+    assert report['config_metadata_sha256'] == hashlib.sha256((logs / 'config.json').read_bytes()).hexdigest()
+    assert report['arms']['clean'] == report['arms']['sanitized_clean']
+    assert report['arms']['pgd'] == report['arms']['sanitized_pgd']
+    assert len(observed) == 2 * count
+    assert all(clean < attacked for clean, attacked in zip(observed[::2], observed[1::2]))
+    assert original == {path: path.read_bytes() for root in roots for path in root.rglob('*') if path.is_file()}
+    assert not any(item.suffix == '.npz' for item in path.parent.rglob('*'))
+    with pytest.raises(FileExistsError):
+        verify_identity_processing(config, 'original', 'identity')
+    with pytest.raises(ValueError, match='isolated'):
+        verify_identity_processing(replace(config, protocol='continuous'), 'original', 'invalid')
+
+
+@pytest.mark.parametrize('failure', ['pixels', 'memory'])
+def test_identity_replay_rejects_changed_processing_and_leaves_failed_status(
+    corpus_setup: Tuple,
+    monkeypatch: pytest.MonkeyPatch,
+    failure: str
+) -> None:
+    from src.engine import (
+        InferenceObservation,
+        ProcessedObservation,
+        generate_adversarial_corpus,
+        verify_identity_processing
+    )
+
+    config, _, _ = corpus_setup
+    generate_adversarial_corpus(config, 'original')
+
+    def processor(observation: InferenceObservation) -> ProcessedObservation:
+        if failure == 'pixels':
+            observation.images.add_(0.001)
+
+        return ProcessedObservation(observation.images, update_memory=failure != 'memory')
+
+    monkeypatch.setattr('src.engine.observation_processing.IdentityObservationProcessor', lambda: processor)
+    with pytest.raises((AssertionError, ValueError)):
+        verify_identity_processing(config, 'original', 'failed', max_samples=1)
+
+    status = json.loads((Path(config.evaluation.logging_dir) / 'failed/status.json').read_text())
+    assert status['status'] == 'failed'
+    assert status['completed_samples'] == 0
+    assert not (Path(config.evaluation.output_dir) / 'failed/identity_verification.json').exists()
+
+
+def test_identity_replay_checks_saved_noise_predictions(corpus_setup: Tuple) -> None:
+    from src.engine import generate_adversarial_corpus, verify_identity_processing
+
+    config, _, _ = corpus_setup
+    generate_adversarial_corpus(config, 'original')
+    root = Path(config.artifact_dir) / 'original'
+    records_path = root / 'records.jsonl'
+    records = [json.loads(line) for line in records_path.read_text().splitlines()]
+    records[0]['predictions']['random_noise']['scores'][0] = 0.1
+    records_path.write_text(''.join(json.dumps(record) + '\n' for record in records))
+    manifest_path = root / 'manifest.json'
+    manifest = json.loads(manifest_path.read_text())
+    manifest['records_sha256'] = hashlib.sha256(records_path.read_bytes()).hexdigest()
+    manifest_path.write_text(json.dumps(manifest))
+    with pytest.raises(AssertionError):
+        verify_identity_processing(config, 'original', 'noise-mismatch', max_samples=1)
+
+    status = json.loads((Path(config.evaluation.logging_dir) / 'noise-mismatch/status.json').read_text())
+    assert status['status'] == 'failed'
+    assert status['completed_samples'] == 0
