@@ -6,6 +6,7 @@ from .adversarial_dataset import (
     save_adversarial_observation
 )
 from .batching import bevformer_collate_fn, build_nuscenes_dataloader, move_batch_to_device
+from .flowpure_dataset import FlowPureDataset
 from .nuscenes_dataset import (
     CAMERA_CHANNELS,
     DETECTION_CLASSES,

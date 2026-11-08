@@ -1,0 +1,36 @@
+experiment:
+  device: auto
+  cpu_threads: 2
+  effective_batch_size: 64
+  allow_tf32: false
+  wall_time_budget_hours: 168
+data:
+  dataroot: data
+  manifest_path: configs/adversarial/scenes.json
+  image_size: [450, 800]
+model:
+  width: 64
+  channel_multipliers: [1, 2, 2, 4]
+  blocks_per_scale: 2
+flow:
+  sigma_max: 0.3
+  sigma: 0.15
+  steps: 10
+train:
+  batch_size: 4
+  num_epochs: 10
+  optimizer:
+    name: adam
+    kwargs:
+      lr: 0.0002
+      weight_decay: 0.0
+  num_workers: 2
+  pin_memory: true
+  logging_dir: logs/sanitization/flowpure
+  logging_steps: 25
+  checkpoint_steps: 100
+  seed: 42
+  validation_seed: 43
+evaluation:
+  camera_batch_size: 4
+  output_dir: outputs/sanitization/flowpure

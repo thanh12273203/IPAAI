@@ -21,14 +21,49 @@ for the next sanitization stage. Patch/localization attack code and dedicated
 artifacts are removed by user request. Phase 13 identity processing and full-corpus
 current-implementation replay passed all 4,814 frames. Next is Gaussian-trained
 FlowPure, clarified on 2026-11-04: online Gaussian/clean pairs, not PGD-pair
-training or the upstream generic-flow stochastic sampler. No purifier training
-has started. The separately authorized continuous-PGD development pilot below
+training or the upstream generic-flow stochastic sampler. Purifier training has
+completed. The separately authorized continuous-PGD development pilot below
 completed with verified replay. The user then authorized full continuous-PGD
-evaluation, now running below; Gaussian FlowPure implementation is planned below.
+evaluation, now complete including independent replay. Gaussian FlowPure Steps
+3a/3b (model, loss, sampler, dataset, trainer, CLI/YAML and profiling) are now
+integrated into the main checkout as uncommitted changes. This TASKS.md is the
+current implementation record. The reviewed 10-epoch run completed in 33.9 hours;
+its artifacts remain in `.worktrees/flowpure-step1`. Next is Step 3c integration.
 
-## Active Continuous-PGD Evaluation
+## Completed FlowPure Training
 
-- Run: `pgd-continuous-evaluation-20261103-213437`; tmux `pgd-continuous-full`.
+- User-authorized launch: 2026-11-05 21:14 UTC; tmux **`flowpure-train`**,
+  physical GPUs **1 and 2**. Finished 2026-11-07 07:09 UTC with exit code 0.
+- Original training checkout: `/home/thanh/IPAAI/.worktrees/flowpure-step1`; YAML:
+  `configs/sanitization/flowpure.yaml`; data override: `/home/thanh/IPAAI/data`.
+  All FlowPure training/profile artifact paths below are relative to that
+  checkout, not main. Keep the worktree while it holds these artifacts.
+- Run: **`pid161780_20261105-151516`**. Ten epochs, 2,638 updates/epoch,
+  26,380 total; physical batch 4/rank, accumulation 8, global batch 64;
+  FP32/TF32 off, Adam LR 0.0002, Gaussian training standard deviation 0.3.
+- Console: `logs/sanitization/flowpure/training-20261105T211421Z.console.log`.
+  Metadata: `logs/sanitization/flowpure/FlowVelocityUNet/<run>/`.
+  Latest: `logs/sanitization/flowpure/FlowVelocityUNet/checkpoints/<run>.pt`,
+  replaced every 100 updates and at epoch ends. Best: sibling `best/<run>.pt`,
+  selected after epoch-end fixed-noise development validation.
+- Launch settings and all 74 source hashes match the successful GPU profile.
+  Preserve the source/configuration snapshots and trained weights. Code, config,
+  tests and package exports were copied unchanged into main after both runs
+  completed; historical snapshots were not rewritten. Do not commit without
+  user approval.
+- Main-checkout verification: all 24 FlowPure regressions passed, including
+  CPU DDP and CLI train/resume; YAML config checking and package imports passed.
+  No training or detector evaluation was launched during integration.
+- Best checkpoint from main:
+  `.worktrees/flowpure-step1/logs/sanitization/flowpure/FlowVelocityUNet/best/pid161780_20261105-151516.pt`.
+- [x] Completed all ten epochs / 26,380 updates in **33.9 hours**. Final train
+  CFM **0.0034364955**, best development CFM **0.0032133745** at epoch 10.
+  Best and latest checkpoint weights match. Detection preservation and attack
+  recovery remain unmeasured; CFM loss does not establish purifier efficacy.
+
+## Completed Continuous-PGD Evaluation
+
+- Run: `pgd-continuous-evaluation-20261103-213437`; generation and replay complete.
   Config: `configs/adversarial/pgd_continuous_evaluation.yaml`.
 - All 120 evaluation scenes / 4,814 chronological frames, same frozen detector
   and attack settings as the verified pilot: CAM_FRONT, epsilon 5/255, step
@@ -45,10 +80,15 @@ evaluation, now running below; Gaussian FlowPure implementation is planned below
 - Source-hash difference investigated on 2026-11-04: the intentional compact
   failed-status dictionary in `src/engine/observation_processing.py` is retained.
   AST equality confirms unchanged behavior, but its bytes differ from the launch
-  hash. The active job is unaffected. If resuming, use a separate checkout with
+  hash. The completed job was unaffected. For strict replay/resume, use a checkout with
   the original wrapping and verify all launch hashes; do not alter the frozen plan.
-- [ ] Verify generation and replay completion, then compare matched continuous
-  and isolated evaluation metrics. Preserve the original isolated corpus.
+- [x] Generation and independent replay verified all **4,814 frames / 120 scenes**;
+  predictions verified and metrics match exactly. Workflow runtime **90.9 hours**.
+  Clean/noise/PGD mAP: **0.283382 / 0.278362 / 0.098364**, a **65.3%** relative
+  PGD reduction. Final `metrics.json` and `replay_verification.json` are in the
+  matching output run root. Preserve both continuous and isolated corpora.
+- [ ] Compare matched continuous and isolated results without treating either
+  finite-budget attack as a convergence or worst-case robustness certificate.
 
 ## Completed Continuous-PGD Development Pilot
 
@@ -110,7 +150,7 @@ evaluation, now running below; Gaussian FlowPure implementation is planned below
 4. [ ] Compare clean, attacked, sanitized-attacked and sanitized-clean observations
    with identical schedules, decoding and the declared isolated clean prehistory.
    Report recovery, benign cost, runtime and diagnostic detection metrics.
-5. [ ] Complete the separately frozen continuous evaluation above and its replay.
+5. [x] Complete the separately frozen continuous evaluation above and its replay.
    Use independent arm histories; isolated perturbations are not a substitute for
    attacks optimized against attacked history. Burst remains deferred.
 6. [ ] Before adaptive white-box robustness claims, attack the complete
@@ -123,8 +163,8 @@ evaluation, now running below; Gaussian FlowPure implementation is planned below
 FlowPure, using upstream `trainer_flowpure.py --noise_type gauss` and
 `defense/flowpure.py`. This supersedes the previous `flowpure_stoch.py` plan,
 which instead requires a standard noise-to-image generative flow. PGD/CW-pair
-training stays cancelled. This is a plan only; no purifier implementation or
-training has started. Gaussian training still requires learning a flow on nuScenes.
+training stays cancelled. Steps 3a/3b are implemented in main; the first full
+purifier training run is complete, with artifacts retained in the worktree.
 
 References: [paper v1, Section 3, Appendices A.3/B.1/C](https://arxiv.org/pdf/2505.13280v1),
 [Gaussian trainer](https://github.com/DistriNet/FlowPure/blob/d55cb44ca786b2ac05f9c83177cefb0b456c017b/trainer_flowpure.py),
@@ -170,7 +210,7 @@ The diffusion config's `sigma_max=50` is unrelated to Gaussian FlowPure's 0.3.
 
 ### Implementation Sequence
 
-- [ ] **3a — Model, loss and numerical contract.** Put the velocity network and
+- [x] **3a — Model, loss and numerical contract.** Put the velocity network and
     Gaussian sampler in `src/models/flowpure.py`. Use one shared, time-conditioned
     residual U-Net for RGB velocity, GroupNorm/SiLU and sinusoidal time embeddings.
     Proposed resource adaptation: width 64, channel multipliers `[1,2,2,4]`, two
@@ -184,8 +224,14 @@ The diffusion config's `sigma_max=50` is unrelated to Gaussian FlowPure's 0.3.
     Start with FP32 network execution; any later AMP choice requires equivalence
     checks and recorded precision. Test path endpoints/velocity sign, exact Euler
     interval, sigma=0 identity, RGB range, rectangular shape and input gradients.
+    Implemented locally with no copied upstream source. Explicit noise or a local
+    generator preserves replay; output includes per-image clipping fractions.
+    Fourteen focused tests cover the numerical contract, camera-batch independence
+    and finite-difference agreement through all ten solver steps. CPU checks do
+    not establish GPU memory/runtime, trained efficacy or adaptive robustness.
+    Step 3a did not change detector/attack integration.
 
-- [ ] **3b — Clean nuScenes training data and trainer.** Use all six cameras from
+- [x] **3b — Clean nuScenes training data and trainer.** Use all six cameras from
     the 700 official training scenes only, with the frozen deterministic resize.
     Build an image-only view of keyframe metadata using existing data utilities;
     flatten camera images without loading BEV history, detector targets or LiDAR.
@@ -202,6 +248,49 @@ The diffusion config's `sigma_max=50` is unrelated to Gaussian FlowPure's 0.3.
     effective-batch accounting, partial accumulation, sampler/RNG state and
     reproducible resume. Save best/last with bounded retention; choose best by
     fixed-noise development CFM loss, followed by the detector check in 3d.
+
+    - [x] `FlowPureDataset` loads one clean camera keyframe at a time with the
+      existing deterministic resize, without labels/history/LiDAR. The 700/30/120
+      split is enforced. Installed-data inspection confirmed **168,780 training
+      camera images** and **7,230 development images**, with valid 450x800 RGB.
+    - [x] `FlowPureTrainConfig` and `FlowPureTrainer` implement FP32 online pairs,
+      Adam defaults, sample-weighted accumulation including partial windows,
+      DDP, fixed per-image validation noise/time, best/latest checkpoints and
+      deterministic epoch permutations with mid-epoch resume. Pair RNG is keyed
+      by seed/epoch/image identity, independent of rank, batching and prefetch.
+      Metadata records effective batch, sampler padding and data/runtime contracts.
+      Source image identity uses metadata hashes and paths/sizes/mtime; images
+      must remain immutable. Resume retains the run directory and best artifact.
+    - [x] Focused CPU regressions cover partition/chain checks, resize parity,
+      physical-batch versus accumulated updates, exact mid-/end-epoch resume
+      (including changed loader worker count), fixed validation pairs, and
+      two-process Gloo accumulation/validation/resume. On 2026-11-05, the focused
+      FlowPure/model/loss/adversarial suites plus shared trainer-hook/resize checks
+      passed **158 tests**, with **3 CUDA tests skipped**. The broader existing
+      dataset/trainer suite reached its 240-second limit without a reported test
+      failure; it was not completed. No learned robustness claim.
+    - [x] `scripts/train_flowpure.py` and `configs/sanitization/flowpure.yaml`
+      support config checking, direct/DDP launches and checkpoint resume. Default
+      execution profiles and exits; `--train` explicitly starts training. Resolve
+      accumulation to **64 images globally**, rejecting non-divisible settings.
+      Profiling shares training update code and restores model/optimizer/scheduler,
+      RNG and loader generators. The final FlowPure checks passed **24 tests**,
+      including CPU DDP, profiler failure restoration and CLI train/resume.
+    - [x] Full-resolution profile on idle physical GPUs **1 and 2** completed;
+      PGD stayed on GPU 0. Physical batch **4/rank**, accumulation **8**, strict
+      FP32 with TF32 disabled: **2,638 updates/epoch**, **26,380 over 10 epochs**.
+      Measured mean update **4.424 s**; estimate **32.42 h training + 1.04 h
+      validation = 33.46 h**, excluding startup/checkpoint I/O/preemption and
+      changing contention. Peaks: **25.62 GiB allocated / 38.57 GiB reserved per
+      GPU**. Ten-step six-camera purification: **3.17 s/keyframe**, excluding
+      decode/detector/video; this is cost profiling, not trained efficacy.
+      Report: `outputs/sanitization/flowpure/pid3351814_20261105-125706/runtime_estimate.json`.
+      Metadata: `logs/sanitization/flowpure/FlowVelocityUNet/pid3351814_20261105-125706/`;
+      console: `logs/sanitization/flowpure/profile-20261105-two-gpu.console.log`.
+      All paths are in the isolated checkout. No training checkpoints were saved.
+    - [x] Complete the reviewed 10-epoch run on GPUs 1/2; see Completed FlowPure
+      Training above. Use the epoch-10 best checkpoint for development acceptance
+      checks; no detector-based purifier efficacy evaluation has run yet.
 
 - [ ] **3c — Six-camera and temporal integration.** Apply the same learned purifier
     independently to every camera at each keyframe, without oracle attack-camera
@@ -254,19 +343,20 @@ The diffusion config's `sigma_max=50` is unrelated to Gaussian FlowPure's 0.3.
 | `src/utils/data/flowpure_dataset.py` | New clean camera-image view reusing nuScenes metadata and resize |
 | `src/configs/flowpure_config.py` | New strict model/noise/training/evaluation configuration |
 | `src/engine/flowpure_trainer.py` | New task-specific subclass of generic Trainer |
+| `src/engine/flowpure_runtime.py` | Runtime/memory profiling with training-state restoration |
 | `scripts/train_flowpure.py` | New YAML CLI; `main(...)` style, argument parsing/DDP launch under main guard like `scripts/train.py` |
 | `src/engine/observation_processing.py`, `scripts/evaluate_robustness.py` | Extend processor selection, continuous histories and stochastic replicates |
 | `src/attacks/pgd.py`, `src/engine/adversarial_corpus.py` | Later scoped adaptive/EOT support, preserving saved bare-detector corpus behavior |
-| Owning package `__init__.py`; `tests/test_flowpure.py`, `tests/test_adversarial.py` | Exports and focused numerical/gradient/data/state/resume regressions |
+| Owning package `__init__.py`; `tests/test_flowpure.py`, `tests/test_flowpure_training.py`, `tests/test_adversarial.py` | Exports and focused numerical/gradient/data/state/resume regressions |
 | `configs/sanitization/flowpure.yaml` | One reusable YAML with named data/model/flow/train/evaluation sections |
 | `logs/sanitization/flowpure/<run>/`, `outputs/sanitization/flowpure/<run>/` | Checkpoints/config/provenance versus reports/videos; no duplicated training images |
 
-Next implementation step: **3a**. Use an isolated checkout while continuous PGD
-runs, or wait for completion before changing its shared source: that job records
-source hashes and imports code again during replay/resume. No new training or
-GPU work is launched by this planning update. No suitable pretrained nuScenes
-Gaussian-flow checkpoint is established; training this paired flow replaces the
-previous generic-flow checkpoint search. Keep the detector and attack corpora fixed.
+Next code step: **3c — six-camera and temporal processor integration**, using
+the epoch-10 best FlowPure checkpoint at the path above. Continue implementation
+in main; the worktree remains for historical artifacts. Step 3d starts with development
+reconstruction/benign detection checks and the 81-frame continuous pilot, then
+the full corpus after acceptance. Preserve trained weights, frozen attack inputs
+and historical source snapshots; no further training is required before 3c.
 
 ### Config Cleanup Candidates — Nothing Deleted
 
@@ -282,7 +372,7 @@ previous generic-flow checkpoint search. Keep the detector and attack corpora fi
 - `pgd_sweep.yaml` and `pgd_sweep_development.yaml` are legacy/default sweep
   templates, still referenced by CLI defaults and README. Retire them only together
   with those references; deleting the YAMLs alone breaks documented commands.
-- Keep `pgd_continuous_evaluation.yaml` (running), `pgd_full_evaluation.yaml`
+- Keep `pgd_continuous_evaluation.yaml` (retained corpus), `pgd_full_evaluation.yaml`
   (retained corpus/replay), `clean.yaml`, `pgd.yaml`, `train_BEVFormer.yaml`, and
   scene manifests. The old 180/20 manifest still supports the documented demo.
 
@@ -309,4 +399,4 @@ The historical audit report remains unchanged for the user's later review.
 ## Deferred Work
 
 - Phase 12 burst PGD and further temporal sweeps remain deferred; full continuous
-  evaluation is separately authorized and active above.
+  evaluation is complete and recorded above.
