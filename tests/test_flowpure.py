@@ -193,3 +193,46 @@ def test_nonfinite_velocity_and_mismatched_loss_fail() -> None:
     with pytest.raises(ValueError, match="shape"):
         flow_matching_loss(images, images[:1])
 
+
+
+def test_six_camera_processor_pairs_noise_and_preserves_gradients() -> None:
+    from dataclasses import fields, replace
+
+    from src.engine import FlowPureObservationProcessor, InferenceObservation
+
+    images = torch.full((1, 6, 3, 4, 5), 0.5, requires_grad=True)
+    observation = InferenceObservation(
+        images,
+        torch.eye(3).expand(1, 6, 3, 3),
+        torch.eye(4).expand(1, 6, 4, 4),
+        torch.eye(4).unsqueeze(0),
+        'sample-a'
+    )
+    assert {item.name for item in fields(observation)} == {
+        'images', 'camera_intrinsics', 'camera_from_ego', 'ego_to_global', 'sample_token'
+    }
+    purifier = GaussianFlowPure(_AffineVelocity(scale=0.1))
+    cudnn_enabled = torch.backends.cudnn.enabled
+    observed_backends = []
+    hook = purifier.velocity_model.register_forward_pre_hook(
+        lambda module, args: observed_backends.append((torch.backends.cudnn.enabled, torch.backends.cudnn.allow_tf32))
+    )
+    full = FlowPureObservationProcessor(purifier, seed=42, camera_batch_size=6)
+    micro = FlowPureObservationProcessor(purifier, seed=42, camera_batch_size=1)
+    rng = torch.get_rng_state().clone()
+    torch.testing.assert_close(full(observation).images, micro(observation).images, rtol=0, atol=0)
+    torch.testing.assert_close(torch.get_rng_state(), rng, rtol=0, atol=0)
+    noise = full.noise(images, 'sample-a')
+    assert not torch.equal(noise[:, 0], noise[:, 1])
+    assert not torch.equal(noise, full.noise(images, 'sample-b'))
+    assert not torch.equal(noise, FlowPureObservationProcessor(purifier, seed=43).noise(images, 'sample-a'))
+    torch.testing.assert_close(noise, full.noise(images + 0.01, 'sample-a'), rtol=0, atol=0)
+    result = full(observation)
+    hook.remove()
+    assert observed_backends and all(value == (cudnn_enabled, False) for value in observed_backends)
+    assert torch.backends.cudnn.enabled == cudnn_enabled
+    gradient = torch.autograd.grad(result.images.sum(), images)[0]
+    assert torch.isfinite(gradient).all() and gradient.sum() > 0
+    assert len(result.diagnostics['clipped_fraction_by_camera']) == 6
+    with pytest.raises(ValueError, match='sample token'):
+        full(replace(observation, sample_token=''))

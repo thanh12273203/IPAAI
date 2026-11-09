@@ -20,9 +20,11 @@ from .evaluator import (
     export_comparison_video,
     load_bevformer_inference
 )
+from .flowpure_evaluation import evaluate_flowpure, summarize_flowpure_evaluations
 from .flowpure_runtime import profile_flowpure
 from .flowpure_trainer import FlowPureTrainer
 from .observation_processing import (
+    FlowPureObservationProcessor,
     IdentityObservationProcessor,
     InferenceObservation,
     ObservationProcessor,

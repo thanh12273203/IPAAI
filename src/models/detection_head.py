@@ -28,6 +28,11 @@ class DetectionHead(nn.Module):
     follow the dataset's `DETECTION_CLASSES` order, without a background logit.
     Box encoding is normalized xyz, log(wlh), sin(yaw), cos(yaw), matching
     target v1. Yaw is ego-frame heading from +x. Velocity is not yet enabled.
+
+    .. References::
+        Nicolas Carion, Francisco Massa, Gabriel Synnaeve, Nicolas Usunier, Alexander Kirillov, and Sergey Zagoruyko.
+        [End-to-End Object Detection with Transformers](https://arxiv.org/abs/2005.12872).
+        In *European conference on computer vision*, pages 213-229. Springer, 2020.
     """
 
     def __init__(self, config: Optional[ModelConfig] = None) -> None:

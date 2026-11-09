@@ -618,6 +618,7 @@ def corpus_setup(tmp_path: Path, sample_factory: Callable, monkeypatch: pytest.M
     monkeypatch.setattr('src.engine.adversarial_corpus._setup', lambda config: setup)
     monkeypatch.setattr('src.engine.adversarial_workflow._setup', lambda config: setup)
     monkeypatch.setattr('src.engine.observation_processing._setup', lambda config: setup)
+    monkeypatch.setattr('src.engine.flowpure_evaluation._setup', lambda config: setup)
     monkeypatch.setattr('src.engine.adversarial_corpus.FinalClassificationObjective', lambda *args: _CorpusObjective())
     monkeypatch.setattr('src.engine.adversarial_workflow.FinalClassificationObjective', lambda *args: _CorpusObjective())
     config = PGDCorpusConfig(
@@ -1166,7 +1167,7 @@ def test_identity_replay_preserves_protocol_metrics_and_artifacts(
 
     def processor(observation: InferenceObservation) -> ProcessedObservation:
         assert {item.name for item in fields(observation)} == {
-            'images', 'camera_intrinsics', 'camera_from_ego', 'ego_to_global'
+            'images', 'camera_intrinsics', 'camera_from_ego', 'ego_to_global', 'sample_token'
         }
         assert not observation.images.requires_grad
         observed.append(observation.images.mean().item())
@@ -1265,3 +1266,91 @@ def test_identity_replay_checks_saved_noise_predictions(corpus_setup: Tuple) -> 
     status = json.loads((Path(config.evaluation.logging_dir) / 'noise-mismatch/status.json').read_text())
     assert status['status'] == 'failed'
     assert status['completed_samples'] == 0
+
+
+@pytest.mark.parametrize('protocol', ['isolated', 'continuous'])
+def test_flowpure_replay_uses_independent_processed_history(
+    corpus_setup: Tuple,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    protocol: str
+) -> None:
+    from dataclasses import replace
+
+    from src.configs import FlowPureExperiment
+    from src.engine import (
+        InferenceObservation,
+        ProcessedObservation,
+        evaluate_flowpure,
+        generate_adversarial_corpus,
+        summarize_flowpure_evaluations
+    )
+    from src.models import GaussianFlowPure
+
+    config, dataset, _ = corpus_setup
+    config = replace(config, protocol=protocol)
+    generate_adversarial_corpus(config, 'original')
+    experiment = FlowPureExperiment.load('configs/sanitization/flowpure.yaml')
+    experiment.data = replace(experiment.data, image_size=(2, 3))
+    experiment.train = replace(experiment.train, logging_dir=str(tmp_path / 'sanitizer-logs'))
+    experiment.evaluation = replace(experiment.evaluation, output_dir=str(tmp_path / 'sanitizer-outputs'))
+    checkpoint = tmp_path / 'weights/best/run.pt'
+    checkpoint.parent.mkdir(parents=True)
+    checkpoint.write_bytes(b'test-checkpoint')
+    metadata = checkpoint.parent.parent / checkpoint.stem
+    metadata.mkdir()
+    for name in ('config.json', 'training_source.json'):
+        (metadata / name).write_text('{}', encoding='utf-8')
+
+    monkeypatch.setattr(
+        'src.engine.flowpure_evaluation._load_purifier',
+        lambda *args: GaussianFlowPure(torch.nn.Identity(), sigma=0.)
+    )
+    class ShiftProcessor:
+        def __init__(self, *args: object) -> None:
+            pass
+
+        def __call__(self, observation: InferenceObservation) -> ProcessedObservation:
+            return ProcessedObservation(observation.images + 0.01, {'clipped_fraction_by_camera': [0.] * 6})
+
+        def noise(self, images: Tensor, token: str) -> Tensor:
+            return torch.zeros_like(images)
+
+    monkeypatch.setattr('src.engine.flowpure_evaluation.FlowPureObservationProcessor', ShiftProcessor)
+    commits = []
+    original_commit = TemporalBEVState.commit
+    def commit(state: TemporalBEVState, candidate: object) -> None:
+        original_commit(state, candidate)
+        commits.append((id(state), state.token, state.bev.clone()))
+
+    monkeypatch.setattr(TemporalBEVState, 'commit', commit)
+    reports = []
+    for seed in (42, 43):
+        reports.append(evaluate_flowpure(config, 'original', experiment, checkpoint, f'paired-{seed}', seed=seed))
+
+    first = json.loads(reports[0].read_text())
+    assert first['num_samples'] == len(dataset.sample_tokens)
+    assert first['saved_predictions_verified'] and first['saved_metrics_match_exactly']
+    assert first['reconstruction_mse'] == pytest.approx(0.0001, rel=1e-5)
+    assert first['paired']['clean_cost_absolute'] == 0
+    # Five independently owned states, committed once each per keyframe.
+    trajectory = commits[:5 * len(dataset.sample_tokens)]
+    assert len({item[0] for item in trajectory}) == 5
+    for offset in range(0, len(trajectory), 5):
+        clean, _, pgd, sanitized_clean, sanitized_pgd = trajectory[offset:offset + 5]
+        if protocol == 'isolated':
+            torch.testing.assert_close(clean[2], sanitized_clean[2], rtol=0, atol=0)
+            torch.testing.assert_close(clean[2], sanitized_pgd[2], rtol=0, atol=0)
+        else:
+            assert sanitized_clean[2] > clean[2]
+            assert sanitized_pgd[2] > pgd[2]
+
+    # Equal clean/PGD inputs restart from no history. Noise-control draws differ
+    # by sample identity, so their first-scene values need not be identical.
+    for arm in (0, 2, 3, 4):
+        torch.testing.assert_close(trajectory[arm][2], trajectory[15 + arm][2], rtol=0, atol=0)
+
+    summary = summarize_flowpure_evaluations(reports, tmp_path / 'summary.json')
+    assert json.loads(summary.read_text())['seeds'] == [42, 43]
+    with pytest.raises(ValueError, match='distinct'):
+        summarize_flowpure_evaluations([reports[0], reports[0]], tmp_path / 'invalid.json')

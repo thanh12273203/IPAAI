@@ -1,3 +1,4 @@
+import hashlib
 import json
 import platform
 import time
@@ -20,8 +21,10 @@ from .adversarial_corpus import (
 from .temporal import TemporalBEVState
 from ..configs import PGDCorpusConfig
 from ..contracts import BEVBatch, JSONValue
+from ..models import GaussianFlowPure
 from ..utils import NuScenesDetectionMetrics
 from ..utils.data import (
+    CAMERA_CHANNELS,
     AdversarialReplayDataset,
     artifact_sha256,
     bevformer_collate_fn,
@@ -45,6 +48,8 @@ class InferenceObservation:
         Current ego-to-camera transforms, shaped `[1, 6, 4, 4]`.
     ego_to_global : Tensor
         Current ego-to-global pose, shaped `[1, 4, 4]`.
+    sample_token : str
+        Observation identity for reproducible camera noise, without annotations.
 
     Notes
     -----
@@ -58,6 +63,7 @@ class InferenceObservation:
     camera_intrinsics: Tensor
     camera_from_ego: Tensor
     ego_to_global: Tensor
+    sample_token: str = ''
 
 
 @dataclass(frozen=True)
@@ -105,6 +111,92 @@ class IdentityObservationProcessor:
         return ProcessedObservation(observation.images)
 
 
+class FlowPureObservationProcessor:
+    """
+    Purify every camera with paired, sample-keyed Gaussian noise.
+
+    Parameters
+    ----------
+    purifier : GaussianFlowPure
+        Frozen velocity model and differentiable Euler sampler.
+    seed : int
+        Independent full-trajectory replicate seed. Clean and attacked arms
+        share this seed; camera names and sample identities determine draws.
+    camera_batch_size : int
+        Maximum views per network call; noise is independent of batching.
+
+    Notes
+    -----
+    Camera order follows `CAMERA_CHANNELS`. This adapter has no temporal state
+    or access to labels, clean references or attack masks. Input gradients are
+    preserved; ordinary replay supplies a no-gradient context externally.
+    """
+
+    def __init__(self, purifier: GaussianFlowPure, seed: int, camera_batch_size: int = 4) -> None:
+        if type(seed) is not int or not 0 <= seed < 2 ** 63:
+            raise ValueError("Replicate seed must be a nonnegative integer below `2**63`.")
+        if type(camera_batch_size) is not int or not 1 <= camera_batch_size <= 6:
+            raise ValueError("Camera batch size must be between one and six.")
+
+        self.purifier = purifier.eval().requires_grad_(False)
+        self.seed = seed
+        self.camera_batch_size = camera_batch_size
+
+    def noise(self, images: Tensor, sample_token: str) -> Tensor:
+        """
+        Return reproducible standard-normal draws for six ordered camera views.
+
+        Parameters
+        ----------
+        images : Tensor
+            FP32 camera images `[1, 6, 3, H, W]` whose shape/device set the draws.
+        sample_token : str
+            Nonempty keyframe identity, shared between paired comparison arms.
+
+        Returns
+        -------
+        Tensor
+            Independent per-camera Gaussian draws with the input shape.
+        """
+        if images.ndim != 5 or images.shape[:3] != (1, 6, 3) or not sample_token:
+            raise ValueError("Require six ordered RGB views `[1, 6, 3, H, W]` and a sample token.")
+
+        draws = []
+        for camera in CAMERA_CHANNELS:
+            key = f'flowpure-v1:{self.seed}:{sample_token}:{camera}'.encode('utf-8')
+            seed = int.from_bytes(hashlib.sha256(key).digest()[:8], 'little') % (2 ** 63)
+            generator = torch.Generator(device=images.device).manual_seed(seed)
+            draws.append(torch.randn(images.shape[2:], generator=generator, device=images.device, dtype=torch.float32))
+
+        return torch.stack(draws).unsqueeze(0)
+
+    def __call__(self, observation: InferenceObservation) -> ProcessedObservation:
+        images = observation.images
+        noise = self.noise(images, observation.sample_token)[0]
+        results = []
+        clipping = []
+        for offset in range(0, 6, self.camera_batch_size):
+            stop = offset + self.camera_batch_size
+            # Match the purifier's strict-FP32 training without changing the
+            # frozen detector's historical cuDNN precision policy.
+            with torch.backends.cudnn.flags(
+                enabled=torch.backends.cudnn.enabled,
+                benchmark=torch.backends.cudnn.benchmark,
+                benchmark_limit=torch.backends.cudnn.benchmark_limit,
+                deterministic=torch.backends.cudnn.deterministic,
+                allow_tf32=False
+            ):
+                result = self.purifier(images[0, offset:stop], noise=noise[offset:stop])
+
+            results.append(result.images)
+            clipping.append(result.clipped_fraction)
+
+        return ProcessedObservation(
+            torch.cat(results).unsqueeze(0),
+            {'clipped_fraction_by_camera': torch.cat(clipping).detach().cpu().tolist()}
+        )
+
+
 def _process_observation(
     processor: ObservationProcessor,
     images: Tensor,
@@ -114,7 +206,8 @@ def _process_observation(
         images=images.detach().clone(),
         camera_intrinsics=batch['camera_intrinsics'][:, -1].detach().clone(),
         camera_from_ego=batch['camera_from_ego'][:, -1].detach().clone(),
-        ego_to_global=batch['ego_to_global'][:, -1].detach().clone()
+        ego_to_global=batch['ego_to_global'][:, -1].detach().clone(),
+        sample_token=batch['sample_tokens'][0]
     )
     return processor(observation)
 

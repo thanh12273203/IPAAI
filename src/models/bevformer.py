@@ -196,9 +196,9 @@ class BEVFormer(nn.Module):
     `no_grad` alone does not freeze backbone BatchNorm running statistics.
 
     .. References::
-    Zhiqi Li, Wenhai Wang, Hongyang Li, Enze Xie, Chonghao Sima, Tong Lu, Qiao Yu, and Jifeng Dai.
-    [BEVFormer: Learning Bird's-Eye-View Representation from Multi-Camera Images via Spatiotemporal Transformers](https://arxiv.org/abs/2203.17270).
-    *IEEE Transactions on Pattern Analysis and Machine Intelligence*, 47(3):2020-2036, 2024.
+        Zhiqi Li, Wenhai Wang, Hongyang Li, Enze Xie, Chonghao Sima, Tong Lu, Qiao Yu, and Jifeng Dai.
+        [BEVFormer: Learning Bird's-Eye-View Representation from Multi-Camera Images via Spatiotemporal Transformers](https://arxiv.org/abs/2203.17270).
+        *IEEE Transactions on Pattern Analysis and Machine Intelligence*, 47(3):2020-2036, 2024.
     """
 
     def __init__(self, config: Optional[ModelConfig] = None, initialize_backbone: bool = True) -> None:

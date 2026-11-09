@@ -99,6 +99,11 @@ def projected_gradient_ascent(
     Uses image-only `autograd.grad`, not an optimizer or parameter backward.
     Nonfinite objectives/gradients raise rather than emitting a misleading attack.
     The caller owns parameter freezing, state commitment, and artifact persistence.
+
+    .. References::
+        Aleksander Madry, Aleksandar Makelov, Ludwig Schmidt, Dimitris Tsipras, and Adrian Vladu.
+        [Towards Deep Learning Models Resistant to Adversarial Attacks](https://arxiv.org/abs/1706.06083).
+        *arXiv preprint arXiv:1706.06083*, 2017.
     """
     if torch.is_inference_mode_enabled():
         raise ValueError("PGD cannot run inside inference mode; input gradients are required.")

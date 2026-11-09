@@ -80,6 +80,11 @@ class HungarianMatcher(nn.Module):
     Assignment is non-differentiable and computed in FP32. Only the final cost
     matrix transfers to CPU for SciPy. Empty-ground-truth frames return empty
     assignments; excess targets receive at most one assignment per query.
+
+    .. References::
+        Tsung-Yi Lin, Priya Goyal, Ross Girshick, Kaiming He, and Piotr Dollár.
+        [Focal Loss for Dense Object Detection](https://arxiv.org/abs/1708.02002).
+        In *Proceedings of the IEEE international conference on computer vision*, pages 2980-2988, 2017.
     """
 
     def __init__(

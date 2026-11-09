@@ -181,7 +181,8 @@ def render_adversarial_camera_comparison(
     batch: BEVBatch,
     camera_index: int,
     caption: str,
-    score_threshold: float
+    score_threshold: float,
+    titles: Tuple[str, str] = ("Original | best-model predictions", "PGD attacked | best-model predictions")
 ) -> np.ndarray:
     """
     Render clean and attacked camera RGB with projected model detections.
@@ -200,6 +201,8 @@ def render_adversarial_camera_comparison(
         Scene/frame information displayed above both panels.
     score_threshold : float
         Identical minimum confidence for both panels.
+    titles : Tuple[str, str]
+        Panel descriptions, overridable for paired sanitization comparisons.
 
     Returns
     -------
@@ -210,7 +213,6 @@ def render_adversarial_camera_comparison(
     height, width = images[0].shape[-2:]
     canvas = np.full((height + 80, width * 2, 3), 24, dtype=np.uint8)
     cv2.putText(canvas, caption, (12, 25), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (240, 240, 240), 1, cv2.LINE_AA)
-    titles = ("Original | best-model predictions", "PGD attacked | best-model predictions")
     for column, (rgb, prediction, title) in enumerate(zip(images, predictions, titles)):
         pixels = rgb.detach().cpu().permute(1, 2, 0).numpy()[:, :, ::-1]
         tile = np.ascontiguousarray(np.rint(pixels * 255).clip(0, 255).astype(np.uint8))

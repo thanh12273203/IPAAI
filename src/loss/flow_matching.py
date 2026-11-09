@@ -45,6 +45,16 @@ def gaussian_flow_path(
     This is the paired zero-path-noise CFM objective used by upstream
     `trainer_flowpure.py --noise_type gauss`. Endpoint noise and path noise are
     distinct: no additional noise is applied to the interpolated state.
+
+    .. References::
+        Yaron Lipman, Ricky TQ Chen, Heli Ben-Hamu, Maximilian Nickel, and Matt Le.
+        [Flow Matching for Generative Modeling](https://arxiv.org/abs/2210.02747).
+        *arXiv preprint arXiv:2210.02747*, 2022.
+
+        Alexander Tong, Kilian Fatras, Nikolay Malkin, Guillaume Huguet, Yanlei Zhang, Jarrid Rector-
+        Brooks, Guy Wolf, and Yoshua Bengio.
+        [Improving and generalizing flow-based generative models with minibatch optimal transport](https://arxiv.org/abs/2302.00482).
+        *arXiv preprint arXiv:2302.00482*, 2023.
     """
     _validate_pair(clean, noise)
     if (clean < 0).any() or (clean > 1).any():

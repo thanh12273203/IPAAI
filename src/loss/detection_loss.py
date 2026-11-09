@@ -31,6 +31,11 @@ class DetectionLoss(nn.Module):
     retain classification supervision and a graph-connected zero box loss.
     Each intermediate decoder layer is independently assigned and supervised.
     All loss arithmetic runs in FP32; this is not nuScenes metric evaluation.
+
+    .. References::
+        Tsung-Yi Lin, Priya Goyal, Ross Girshick, Kaiming He, and Piotr Dollár.
+        [Focal Loss for Dense Object Detection](https://arxiv.org/abs/1708.02002).
+        In *Proceedings of the IEEE international conference on computer vision*, pages 2980-2988, 2017.
     """
 
     def __init__(
