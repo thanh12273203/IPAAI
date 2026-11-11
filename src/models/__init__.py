@@ -1,7 +1,7 @@
 from .bevformer import BEVEncoder, BEVFormer
 from .deformable_attention import multi_scale_deformable_sample, MultiScaleDeformableAttention
 from .detection_head import DetectionHead
-from .flowpure import FlowPureOutput, FlowVelocityUNet, GaussianFlowPure
+from .flowpure import DDPMPlusPlus, FlowPureOutput, FlowVelocityUNet, GaussianFlowPure, build_flow_velocity_model
 from .fpn import FPN
 from .image_encoder import ImageEncoder
 from .resnet import ResNet18, ResNet50

@@ -6,7 +6,9 @@ import torch
 from torch import Tensor, nn
 
 from src.loss import flow_matching_loss, gaussian_flow_path
-from src.models import FlowVelocityUNet, GaussianFlowPure
+from src.configs import FlowPureModelConfig
+from src.models import DDPMPlusPlus, FlowVelocityUNet, GaussianFlowPure, build_flow_velocity_model
+from src.models.flowpure import _DDPMAttention
 
 
 @pytest.fixture(autouse=True)
@@ -236,3 +238,83 @@ def test_six_camera_processor_pairs_noise_and_preserves_gradients() -> None:
     assert len(result.diagnostics['clipped_fraction_by_camera']) == 6
     with pytest.raises(ValueError, match='sample token'):
         full(replace(observation, sample_token=''))
+
+def test_ddpmpp_attention_matches_dense_outputs_and_gradients() -> None:
+    torch.manual_seed(13)
+    attention = _DDPMAttention(8, chunk_size=5)
+    nn.init.normal_(attention.output.weight, std=0.1)
+    image = torch.randn(2, 8, 3, 7, requires_grad=True)
+    actual = attention(image)
+    query, key, value = attention.qkv(attention.norm(image)).flatten(2).chunk(3, dim=1)
+    weights = torch.softmax(query.transpose(1, 2) @ key / 8 ** 0.5, dim=-1)
+    attended = (weights @ value.transpose(1, 2)).transpose(1, 2).reshape_as(image)
+    expected = (image + attention.output(attended)) / 2 ** 0.5
+    torch.testing.assert_close(actual, expected, rtol=1e-5, atol=1e-6)
+    variables = [image, *attention.parameters()]
+    actual_gradients = torch.autograd.grad(actual.square().mean(), variables)
+    expected_gradients = torch.autograd.grad(expected.square().mean(), variables)
+    for actual_gradient, expected_gradient in zip(actual_gradients, expected_gradients):
+        torch.testing.assert_close(actual_gradient, expected_gradient, rtol=1e-4, atol=1e-6)
+
+    with pytest.raises(ValueError, match='4096 tokens'):
+        attention(torch.zeros(1, 8, 65, 65))
+
+
+def test_ddpmpp_padding_conditioning_training_and_purifier_gradients() -> None:
+    torch.manual_seed(17)
+    model = DDPMPlusPlus(
+        width=8,
+        channel_multipliers=(1, 2, 2, 4, 4),
+        blocks_per_scale=1,
+        dropout=0.
+    )
+    shapes = []
+    hook = model.input_projection.register_forward_pre_hook(lambda module, args: shapes.append(args[0].shape))
+    with torch.no_grad():
+        result = model(0.5, torch.zeros(1, 3, 450, 800))
+
+    hook.remove()
+    assert shapes == [torch.Size([1, 3, 464, 800])]
+    assert result.shape == (1, 3, 450, 800) and torch.isfinite(result).all()
+    clean = torch.rand(2, 3, 17, 25)
+    time = torch.tensor([0.2, 0.8])
+    state, target = gaussian_flow_path(clean, time, torch.randn_like(clean))
+    optimizer = torch.optim.Adam(model.parameters(), lr=2e-4)
+    with torch.autocast('cpu', dtype=torch.bfloat16):
+        velocity = model(time, state)
+        loss = flow_matching_loss(velocity, target)
+
+    assert velocity.dtype == torch.float32 and torch.isfinite(loss)
+    loss.backward()
+    assert all(p.grad is not None and torch.isfinite(p.grad).all() for p in model.parameters())
+    original = model.output_projection.weight.detach().clone()
+    optimizer.step()
+    assert not torch.equal(original, model.output_projection.weight)
+    model.eval().requires_grad_(False)
+    with torch.no_grad():
+        paired = model(time, state)
+        separate = torch.cat([model(time[i:i + 1], state[i:i + 1]) for i in range(2)])
+        torch.testing.assert_close(paired, separate, rtol=1e-4, atol=1e-6)
+        assert not torch.equal(model(0.1, state), model(0.9, state))
+
+    images = torch.full((1, 3, 17, 25), 0.5, requires_grad=True)
+    purifier = GaussianFlowPure(model, sigma=0.05, steps=2)
+    output = purifier(images, noise=torch.zeros_like(images)).images
+    gradient, = torch.autograd.grad(output.square().mean(), images)
+    assert torch.isfinite(gradient).all() and gradient.abs().sum() > 0
+
+
+def test_flow_model_selection_preserves_compact_initialization() -> None:
+    torch.manual_seed(42)
+    original = FlowVelocityUNet(width=8, channel_multipliers=(1, 2), blocks_per_scale=1)
+    torch.manual_seed(42)
+    selected = build_flow_velocity_model(FlowPureModelConfig(width=8, channel_multipliers=(1, 2), blocks_per_scale=1))
+    for key, value in original.state_dict().items():
+        assert torch.equal(value, selected.state_dict()[key])
+
+    with pytest.raises(ValueError, match='architecture'):
+        FlowPureModelConfig(architecture='typo')
+    with pytest.raises(ValueError, match='require the DDPM'):
+        FlowPureModelConfig(attention_levels=(0,))
+    with pytest.raises(ValueError, match='scale indices'):
+        FlowPureModelConfig(architecture='ddpmpp', attention_levels=(9,))

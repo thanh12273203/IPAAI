@@ -28,6 +28,11 @@ class FlowPureTrainConfig(TrainConfig):
         Update interval for replacing the latest checkpoint; zero means epoch end.
     max_optimizer_steps : int, optional
         Absolute update limit for short runs, including updates restored on resume.
+    late_time_probability : float
+        Mixture probability for uniform late-time training instead of uniform
+        full-path training. Zero preserves the original draws; must be below one.
+    late_time_start : float
+        Lower endpoint of the late-time component, default `5/6`.
 
     Notes
     -----
@@ -50,6 +55,8 @@ class FlowPureTrainConfig(TrainConfig):
     validation_seed: int = 43
     checkpoint_steps: int = 100
     max_optimizer_steps: Optional[int] = None
+    late_time_probability: float = 0.
+    late_time_start: float = 5 / 6
 
     def __post_init__(self) -> None:
         for name in ('batch_size', 'gradient_accumulation_steps', 'num_epochs', 'logging_steps'):
@@ -66,6 +73,14 @@ class FlowPureTrainConfig(TrainConfig):
             type(self.max_optimizer_steps) is not int or self.max_optimizer_steps < 1
         ):
             raise ValueError("`max_optimizer_steps` must be positive or None.")
+
+        for name in ('late_time_probability', 'late_time_start'):
+            value = getattr(self, name)
+            if type(value) not in (int, float) or not math.isfinite(value) or not 0 <= value < 1:
+                raise ValueError(f"`{name}` must be finite and in `[0, 1)`.")
+
+        if self.late_time_start == 0:
+            raise ValueError("`late_time_start` must be positive.")
         if (
             isinstance(self.sigma_max, bool)
             or not isinstance(self.sigma_max, (int, float))
@@ -109,12 +124,29 @@ class FlowPureDataConfig:
 @dataclass
 class FlowPureModelConfig:
     """
-    Store the compact local velocity U-Net architecture independently of training.
+    Select the compact or DDPM++ velocity backbone independently of training.
+
+    Parameters
+    ----------
+    architecture : str
+        `compact` preserves historical weights; `ddpmpp` selects the local
+        BigGAN-residual, attention-equipped DDPM++ adaptation.
+    attention_levels : Tuple[int, ...]
+        DDPM++ encoder/decoder attention scales, indexed from full resolution.
+        Bottleneck attention is always present. Use only coarse levels for AV RGB.
+    attention_chunk_size : int
+        Query count per exact spatial-attention chunk; no keys are discarded.
+    dropout : float
+        DDPM++ residual dropout, disabled during evaluation.
     """
 
     width: int = 64
     channel_multipliers: Tuple[int, ...] = (1, 2, 2, 4)
     blocks_per_scale: int = 2
+    architecture: str = 'compact'
+    attention_levels: Tuple[int, ...] = ()
+    attention_chunk_size: int = 256
+    dropout: float = 0.
 
     def __post_init__(self) -> None:
         if type(self.width) is not int or self.width < 8 or self.width % 8:
@@ -123,8 +155,22 @@ class FlowPureModelConfig:
             raise ValueError("Channel multipliers must be positive integers.")
         if type(self.blocks_per_scale) is not int or self.blocks_per_scale < 1:
             raise ValueError("Blocks per scale must be a positive integer.")
+        if self.architecture not in ('compact', 'ddpmpp'):
+            raise ValueError("FlowPure architecture must be `compact` or `ddpmpp`.")
+        if (
+            len(set(self.attention_levels)) != len(self.attention_levels)
+            or any(type(level) is not int or not 0 <= level < len(self.channel_multipliers) for level in self.attention_levels)
+        ):
+            raise ValueError("Attention levels must be unique valid scale indices.")
+        if type(self.attention_chunk_size) is not int or self.attention_chunk_size < 1:
+            raise ValueError("Attention chunk size must be a positive integer.")
+        if type(self.dropout) not in (int, float) or not math.isfinite(self.dropout) or not 0 <= self.dropout < 1:
+            raise ValueError("Dropout must be finite and in `[0, 1)`.")
+        if self.architecture == 'compact' and (self.attention_levels or self.dropout):
+            raise ValueError("Attention and dropout require the DDPM++ architecture.")
 
         self.channel_multipliers = tuple(self.channel_multipliers)
+        self.attention_levels = tuple(sorted(self.attention_levels))
 
 
 @dataclass

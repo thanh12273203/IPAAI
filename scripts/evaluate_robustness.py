@@ -27,6 +27,11 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument('--flowpure-checkpoint', type=Path, help="Best FlowPure weights with sibling training metadata")
     parser.add_argument('--replicate-seed', type=int, default=42, help="Independent FlowPure trajectory seed")
     parser.add_argument('--save-video', action='store_true', help="Save six-camera prediction comparisons")
+    parser.add_argument(
+        '--flowpure-history-diagnostic',
+        action='store_true',
+        help="Add a clean-only fixed-prehistory control to continuous FlowPure evaluation"
+    )
     parser.add_argument('--summarize-flowpure', nargs='+', type=Path, help="Completed replicate metrics JSON paths")
     parser.add_argument('--summary-path', type=Path, help="New destination JSON for replicate summary")
     return parser.parse_args()
@@ -44,8 +49,12 @@ def main(
     replicate_seed: int = 42,
     save_video: bool = False,
     summarize_flowpure: Optional[Sequence[Path]] = None,
-    summary_path: Optional[Path] = None
+    summary_path: Optional[Path] = None,
+    flowpure_history_diagnostic: bool = False
 ) -> None:
+    if flowpure_history_diagnostic and (flowpure_config is None or summarize_flowpure is not None):
+        raise ValueError("The history diagnostic requires FlowPure evaluation mode.")
+
     if summarize_flowpure is not None:
         if summary_path is None or corpus_name is not None or flowpure_config is not None:
             raise ValueError("Summary mode requires --summary-path and no corpus or FlowPure config.")
@@ -77,7 +86,8 @@ def main(
             checkpoint=flowpure_checkpoint,
             run_name=run_name,
             seed=replicate_seed,
-            save_video=save_video
+            save_video=save_video,
+            history_diagnostic=flowpure_history_diagnostic
         )
         print(f"FlowPure evaluation saved to {result}")
         return
@@ -133,5 +143,6 @@ if __name__ == '__main__':
         replicate_seed=args.replicate_seed,
         save_video=args.save_video,
         summarize_flowpure=args.summarize_flowpure,
-        summary_path=args.summary_path
+        summary_path=args.summary_path,
+        flowpure_history_diagnostic=args.flowpure_history_diagnostic
     )

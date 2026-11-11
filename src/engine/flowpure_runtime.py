@@ -49,7 +49,8 @@ def profile_flowpure(
     Parameters
     ----------
     trainer : FlowPureTrainer
-        Fresh trainer on the desired devices; all DDP ranks must participate.
+        Fresh optimization state on the desired devices; weights may be initialized
+        from a trained checkpoint. All DDP ranks must participate.
         No checkpoints, validation history or training logs are written.
     sigma : float
         Inference noise standard deviation.
@@ -76,7 +77,7 @@ def profile_flowpure(
 
     Notes
     -----
-    This is an untrained-model cost measurement, not a learned purification test.
+    This is a cost measurement, not a learned purification test.
     Model/optimizer/scheduler, RNG, loader generators and update count are restored
     even after failure. Only fresh runs are accepted; no resume projection is made.
     Checkpoint I/O, scheduler preemption and future cluster contention are excluded.
@@ -196,7 +197,7 @@ def profile_flowpure(
                     'seconds': inference_seconds,
                     'mean_seconds': statistics.mean(inference_seconds),
                     'camera_batch_size': camera_batch_size,
-                    'clipped_fraction_untrained': clipping,
+                    'clipped_fraction': clipping,
                     'memory': _memory(trainer)
                 }
 
@@ -213,10 +214,17 @@ def profile_flowpure(
             updates = min(updates, trainer.train_config.max_optimizer_steps)
 
         validation_passes = updates // updates_per_epoch
+        if updates % updates_per_epoch:
+            validation_passes += 1
+        if trainer._contract['initialization'] is not None:
+            validation_passes += 1
+
         training_seconds = updates * statistics.mean(slowest)
         validation_seconds = validation_passes * len(trainer.val_loader.dataset) * validation['seconds_per_image']
         return {
             'world_size': trainer.world_size,
+            'model_class': type(trainer.model_module).__name__,
+            'model_parameters': sum(parameter.numel() for parameter in trainer.model_module.parameters()),
             'physical_batch_per_gpu': trainer.batch_size,
             'accumulation_steps': accumulation,
             'effective_batch_size': trainer.batch_size * accumulation * trainer.world_size,
@@ -225,6 +233,7 @@ def profile_flowpure(
             'updates_per_epoch': updates_per_epoch,
             'projected_updates': updates,
             'projected_validation_passes': validation_passes,
+            'weight_initialization': trainer._contract['initialization'],
             'mean_update_seconds': statistics.mean(slowest),
             'max_measured_update_seconds': max(slowest),
             'estimated_training_hours': training_seconds / 3600,
@@ -234,7 +243,8 @@ def profile_flowpure(
             'devices': ranks,
             'validation': validation,
             'limitations': (
-                "Short untrained-model probe; no efficacy measurement. Excludes startup, checkpoint I/O, "
+                "Short update probe; no efficacy measurement. Includes terminal and initial validation when applicable. "
+                "Excludes startup, checkpoint I/O, "
                 "preemption and changing contention. Six-camera timing excludes decode/detector/video. "
                 "Phase memory includes resident training optimizer state. No adaptive backward benchmark."
             )

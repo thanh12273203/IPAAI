@@ -18,8 +18,8 @@ from torch.utils.data.distributed import DistributedSampler
 from .trainer import Trainer
 from ..configs import FlowPureTrainConfig
 from ..loss import flow_matching_loss, gaussian_flow_path
-from ..models import FlowVelocityUNet
-from ..utils.data import FlowPureDataset
+from ..models import DDPMPlusPlus, FlowVelocityUNet
+from ..utils.data import FlowPureDataset, artifact_sha256
 
 
 class _ResumeSampler(Sampler[int]):
@@ -71,7 +71,7 @@ class FlowPureTrainer(Trainer):
 
     Parameters
     ----------
-    model : FlowVelocityUNet
+    model : DDPMPlusPlus or FlowVelocityUNet
         FP32 velocity model; initialize its weights under the caller's seed.
     train_dataset : Dataset
         Training FlowPureDataset, optionally an explicit Subset for diagnostics.
@@ -99,7 +99,7 @@ class FlowPureTrainer(Trainer):
 
     def __init__(
         self,
-        model: FlowVelocityUNet,
+        model: Union[DDPMPlusPlus, FlowVelocityUNet],
         train_dataset: Dataset,
         val_dataset: Dataset,
         config: Optional[FlowPureTrainConfig] = None,
@@ -116,10 +116,10 @@ class FlowPureTrainer(Trainer):
         if train_base.transform.output_size != val_base.transform.output_size:
             raise ValueError("Training and validation image sizes must match.")
         if (
-            not isinstance(model, FlowVelocityUNet)
+            not isinstance(model, (DDPMPlusPlus, FlowVelocityUNet))
             or any(parameter.dtype != torch.float32 for parameter in model.parameters())
         ):
-            raise ValueError("FlowPure requires an FP32 FlowVelocityUNet.")
+            raise ValueError("FlowPure requires an FP32 compact or DDPM++ velocity model.")
 
         super().__init__(
             model=model,
@@ -134,10 +134,14 @@ class FlowPureTrainer(Trainer):
         self._batch_offset = 0
         self._window_images = 0
         self._epoch_state = self._init_epoch_state()
+        self.validation_bins = {}
+        self._validation_step = None
+        self._validation_metrics = None
         self._train_sampler = cast(_ResumeSampler, self.train_loader.sampler)
         self._batches_per_epoch = math.ceil(len(self._train_sampler.sampler) / self.batch_size)
         self._contract = {
             'format': 'flowpure_training_v1',
+            'initialization': None,
             'model': repr(self.model_module),
             'train': asdict(self.train_config),
             'train_dataset': train_identity,
@@ -209,6 +213,17 @@ class FlowPureTrainer(Trainer):
             noises.append(torch.randn(image.shape, generator=generator, device=self.device, dtype=torch.float32))
 
         time = torch.stack(times)
+        probability = self.train_config.late_time_probability
+        if not validation and probability:
+            # Partition the existing uniform draw; do not consume another RNG
+            # value or alter the paired Gaussian noise between training arms.
+            start = self.train_config.late_time_start
+            time = torch.where(
+                time < probability,
+                start + (1 - start) * time / probability,
+                (time - probability) / (1 - probability)
+            )
+
         state, target = gaussian_flow_path(images, time, torch.stack(noises), self.train_config.sigma_max)
         return time, state, target
 
@@ -242,15 +257,36 @@ class FlowPureTrainer(Trainer):
         training = self.model.training
         self.model.eval()
         totals = self._init_epoch_state()
+        bounds = (0., 0.5, 5 / 6, 1.)
+        bins = torch.zeros(3, 2, device=self.device, dtype=torch.float64)
         try:
             model = self._evaluation_model()
             for images, image_ids in self.val_loader:
                 images = images.to(self.device, non_blocking=self.pin_memory)
                 time, state, target = self._pair(images, image_ids, validation=True)
-                loss = self.criterion(model(time, state), target)
+                prediction = model(time, state)
+                loss = self.criterion(prediction, target)
                 self._update_epoch_state(totals, len(images), loss, 0.)
+                per_image = (prediction - target).square().flatten(1).mean(1).double()
+                for index, (lower, upper) in enumerate(zip(bounds[:-1], bounds[1:])):
+                    mask = (time >= lower) & ((time < upper) if index < 2 else (time <= upper))
+                    bins[index, 0] += per_image[mask].sum()
+                    bins[index, 1] += mask.sum()
 
-            return self._reduce_epoch_state(totals)
+            if self._is_distributed:
+                dist.all_reduce(bins)
+
+            self.validation_bins = {
+                name: {
+                    'time_bounds': [bounds[index], bounds[index + 1]],
+                    'count': int(bins[index, 1].item()),
+                    'loss': float((bins[index, 0] / bins[index, 1]).item()) if bins[index, 1] else None
+                }
+                for index, name in enumerate(('early', 'middle', 'late'))
+            }
+            self._validation_metrics = self._reduce_epoch_state(totals)
+            self._validation_step = self.optimizer_step
+            return self._validation_metrics
         finally:
             self.model.train(training)
 
@@ -372,6 +408,93 @@ class FlowPureTrainer(Trainer):
         limit = self.train_config.max_optimizer_steps
         return limit is not None and self.optimizer_step >= limit
 
+    def initialize_weights(self, weights_path: Union[str, Path]) -> None:
+        """
+        Initialize a fresh optimization run from compatible trained FlowPure weights.
+
+        Parameters
+        ----------
+        weights_path : str or Path
+            Bare weights with sibling run `config.json`. Record parent hashes;
+            do not restore optimizer state, update counters or logging paths.
+        """
+        self._check_resumable_state()
+        if (
+            self.optimizer_step or self.micro_step or self._window_images or self.optimizer.state
+            or self._contract['initialization'] is not None
+        ):
+            raise RuntimeError("Weight initialization requires a fresh training run.")
+
+        path = Path(weights_path).resolve()
+        metadata = path.parent.parent / path.stem / 'config.json'
+        parent = json.loads(metadata.read_text(encoding='utf-8'))
+        for key in ('format', 'model', 'train_dataset', 'val_dataset', 'precision'):
+            if parent.get(key) != self._contract[key]:
+                raise ValueError(f"Initial weights have an incompatible `{key}` contract.")
+
+        if parent['train']['sigma_max'] != self.train_config.sigma_max:
+            raise ValueError("Initial weights have a different Gaussian endpoint noise.")
+
+        weights = torch.load(path, map_location='cpu', weights_only=True)
+        expected = self.model_module.state_dict()
+        if weights.keys() != expected.keys() or any(
+            not isinstance(value, Tensor) or value.shape != expected[name].shape or value.dtype != expected[name].dtype
+            for name, value in weights.items()
+        ):
+            raise ValueError("Initial weights must match the velocity model state dictionary.")
+        if any(not torch.isfinite(value).all() for value in weights.values()):
+            raise ValueError("Initial weights must be finite.")
+
+        self.model_module.load_state_dict(weights)
+        self._contract['initialization'] = {
+            'weights_path': str(path),
+            'weights_sha256': artifact_sha256(path),
+            'metadata_sha256': artifact_sha256(metadata),
+            'optimizer': 'fresh'
+        }
+        self._validation_step = None
+
+    def export_final(self) -> Path:
+        """
+        Validate and export terminal weights without selecting or restoring best.
+
+        Returns
+        -------
+        Path
+            Bare final weights with sibling run metadata. Call on every rank only
+            after the configured epoch/update horizon; an interruption is not final.
+        """
+        self._check_resumable_state()
+        if not self.optimizer_step or self._window_images or not (self._limit_reached() or self._epoch >= self.num_epochs):
+            raise RuntimeError("Final export requires the completed training horizon at an update boundary.")
+
+        if self._validation_step != self.optimizer_step:
+            self.evaluate()
+
+        destination = Path(self.log_dir) / 'final' / f'{self.run_name}.pt'
+
+        def write() -> None:
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            self._atomic_save(self.model_module.state_dict(), str(destination))
+            report = {
+                'status': 'complete',
+                'optimizer_step': self.optimizer_step,
+                'epoch': self._epoch,
+                'batch_offset': self._batch_offset,
+                'weights': str(destination.resolve()),
+                'weights_sha256': artifact_sha256(destination),
+                'validation': self._validation_metrics,
+                'time_bins': self.validation_bins,
+                'selection': 'fixed_terminal_update'
+            }
+            (Path(self.log_dir) / self.run_name / 'final.json').write_text(
+                json.dumps(report, indent=2) + '\n',
+                encoding='utf-8'
+            )
+
+        self._on_rank_zero(write)
+        return destination
+
     def _atomic_save(self, payload: Dict, destination: str) -> None:
         path = Path(destination)
         temporary = path.with_suffix('.tmp')
@@ -458,14 +581,20 @@ class FlowPureTrainer(Trainer):
         if saved.get('format') != 'flowpure_training_v1':
             raise ValueError("Expected a FlowPure training checkpoint.")
 
+        # Older uniform-time checkpoints predate these optional controls.
+        saved_train = {
+            'late_time_probability': 0.,
+            'late_time_start': 5 / 6,
+            **saved.get('train', {})
+        }
         mutable = {'num_epochs', 'max_optimizer_steps', 'logging_steps', 'progress_bar', 'checkpoint_steps', 'num_workers'}
         for key, value in self._contract.items():
             if key == 'train':
                 if {k: v for k, v in value.items() if k not in mutable} != {
-                    k: v for k, v in saved[key].items() if k not in mutable
+                    k: v for k, v in saved_train.items() if k not in mutable
                 }:
                     raise ValueError("Checkpoint training settings differ from this trainer.")
-            elif saved.get(key) != value:
+            elif key != 'initialization' and saved.get(key) != value:
                 raise ValueError(f"Checkpoint `{key}` contract differs from this trainer.")
 
         offset = payload['batch_offset']
@@ -473,6 +602,8 @@ class FlowPureTrainer(Trainer):
             raise ValueError("Checkpoint is not at a valid accumulation boundary.")
 
         self.model_module.load_state_dict(payload['model'])
+        self._contract['initialization'] = saved.get('initialization')
+        self._validation_step = None
         self.optimizer.load_state_dict(payload['optimizer'])
         if self.scheduler is not None:
             self.scheduler.load_state_dict(payload['scheduler'])

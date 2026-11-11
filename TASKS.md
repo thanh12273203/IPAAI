@@ -11,7 +11,7 @@ The epoch-16 BEVFormer detector is frozen. Full-gradient isolated and continuous
 PGD corpora, independent replay, and the identity-processor check are complete.
 Gaussian FlowPure model/training Steps 3a/3b are committed at `e2fb40e`; the
 10-epoch purifier is trained. Step 3c six-camera integration is implemented;
-Step 3d's first three development evaluations are complete.
+Step 3d's baseline and six lower-noise development evaluations are complete.
 
 The remaining obstacle is benign detection cost, not missing training or replay
 infrastructure. On the same 81 development frames, averaged over seeds 42/43/44:
@@ -30,53 +30,116 @@ failure; their substantial deficit to original clean performance is unresolved.
 Gaussian reconstruction MSE improves from about 0.02250 to 0.000434, which does
 not establish detection preservation. These are three stochastic replicates of
 two scenes, not 243 independent frames. Full-corpus purification evaluation
-remains on hold; small-object/video inspection is still pending.
+remains on hold. Baseline per-class and sampled-video review is complete.
+The lower-noise comparison completed without errors; all six runs verified 81
+frames and exactly matched saved reference metrics. Three-seed means:
 
-## Next Actions — Development Acceptance, Then Evaluation
+| Inference sigma | Sanitized-clean mAP | Sanitized-PGD mAP | Relative clean cost | Lost-mAP recovery |
+| --- | --- | --- | --- | --- |
+| 0.10 | 0.289222 | 0.283847 | 15.12% | 66.55% |
+| 0.05 | 0.318255 | 0.294738 | 6.60% | 72.95% |
 
-1. [ ] **Inspect the completed pilot.** Review chronological videos and small-object
-   detail, especially bicycle and motorcycle detections. Check per-class AP,
-   localization errors, clipping and reconstruction alongside aggregate mAP.
-   Motorcycle AP after purification is below even the unpurified PGD result on
-   this subset; do not infer dataset-wide behavior from two scenes.
-2. [ ] **Run a bounded lower-noise diagnostic with the existing checkpoint.**
-   Compare inference `sigma=0.05` and `0.10` against the completed `0.15` baseline,
-   keeping ten Euler intervals, all six cameras, seeds 42/43/44 and the identical
-   81-frame continuous corpus. Use `t_start = 1 - sigma / 0.3` and the corresponding
-   interval width. Training already covers these times; no retraining or PGD
-   regeneration is required. Keep the default YAML and previous reports intact;
-   record each diagnostic configuration under a distinct run name. This replaces
-   the earlier no-noise-ablation plan with two targeted development settings,
-   not a broad sweep. `sigma=0` is an identity control only.
-3. [ ] **Select or reject using an explicit benign-cost criterion.** Proposed gate:
-   maximize mean sanitized-PGD mAP subject to at most **5% relative clean-mAP
-   loss**; confirm the criterion before selection, without using evaluation data.
-   Report every seed and mean/spread, not the best draw. If both candidates fail,
-   report that outcome. If needed, first separate current-image damage from
-   accumulated memory damage using a clean-only fixed-clean-history versus
-   processed-history comparison. A fixed-noise 10-versus-20-interval check is a
-   conditional solver diagnostic, not an automatic sweep. Do not silently expand
-   into another training study.
-4. [ ] **Confirm on the broader 30-scene development partition.** Obtain matched
-   continuous clean/PGD coverage for any additional scenes; the existing pilot
-   contains only two scenes. Freeze the accepted purifier settings and protocol
-   before the 120-scene evaluation. Estimate and review generation/evaluation
-   cost before launching broader runs.
-5. [ ] **Evaluate accepted settings on retained full corpora.** Reuse saved attacks
-   and the same frozen detector, with clean/noise/PGD/sanitized-clean/sanitized-PGD
-   arms. Preserve isolated and continuous protocols as separate reports. Use
-   three full-trajectory stochastic replicates with paired camera noise; never
-   pool their detections. Report benign cost, recovery, per-class AP, localization,
-   latency, memory and clipping, with a small number of comparison videos.
-6. [ ] **Step 3e — Adaptive white-box evaluation.** After non-adaptive acceptance,
-   integrate PGD/EOT through the actual purifier, final clamp, normalization and
-   full detector decoder gradients. Freeze both models and optimize RGB only;
-   keep preceding BEV fixed during trials and commit only the selected processed
-   observation. Verify fixed-noise gradients against finite differences and test
-   attacks with fresh purification draws. Check EOT and attack-budget sufficiency
-   before robustness claims. The current replay adapter uses no gradients and
-   is not the adaptive attack path; do not substitute identity/BPDA gradients or
-   fewer solver steps silently.
+Sigma 0.05 improves both measures but still fails the agreed 5% mean clean-cost
+gate. Only seed 42 passes individually; do not select that draw. Neither setting
+is accepted for full evaluation. Sigma 0.05 video/per-class review is complete;
+the temporal-history diagnostic is complete with the same frozen weights.
+Mean sanitized-clean mAP is **0.327468 with clean prehistory** versus **0.318255
+with purified history**, a 0.009213 difference. The control retains a 3.89% clean
+cost versus 6.60% in deployment. All three seeds improve with clean prehistory:
+temporal accumulation contributes to the observed deficit, but does not explain
+all of it. This control does not qualify the deployed purifier for acceptance.
+The paired 20-versus-10 Euler-interval check is complete. Twenty intervals gives
+mean sanitized-clean/PGD mAP **0.319205 / 0.293737**, versus **0.318255 / 0.294738**
+at ten intervals. Clean cost remains **6.32%**, above the 5% gate, while
+purification time doubles (3.15 to 6.32 seconds per six-camera keyframe).
+Retain ten intervals as the development reference; no setting is accepted.
+These diagnostics do not justify further solver refinement as the next remedy.
+The matched-control fine-tuning study is complete: both arms reached 1,000
+updates and all six paired evaluations passed reference checks. Uniform/late-time
+fine-tuning produced mean clean mAP **0.320384 / 0.320222**, PGD mAP
+**0.297425 / 0.296695**, and clean cost **5.97% / 6.02%**. Neither passes the
+5% gate; late-time emphasis did not outperform the control in this pilot.
+Comparison: `outputs/sanitization/flowpure/flowpure-finetune-development-20261109-153544-comparison.json`.
+Parent and fine-tuned weights remain retained. Cleanup removed the two completed
+fine-tunes' optimizer checkpoints; their final weights still support inference,
+but equivalent optimizer resume is no longer available for those trials.
+Do not automatically extend them. The interrupted four-epoch DDPM++ run was
+discarded at the user's request, including its update-500 checkpoint and metadata.
+The next DDPM++ training must start fresh; full-corpus evaluation stays on hold.
+
+## Next Actions — DDPM++ Capacity and Training Readiness
+
+1. [x] **Implement an explicit DDPM++ velocity model.** The new `DDPMPlusPlus` in
+   `src/models/flowpure.py` uses BigGAN residual down/up-sampling, dense skip
+   connections, positional time conditioning, GroupNorm, near-zero residual/output
+   projections, dropout and exact single-head spatial attention. The model factory
+   selects `compact` or `ddpmpp`; old configs/checkpoints default to compact.
+   Preserve strict architecture checks and the existing dataset/trainer/replay path.
+   This is the DDPM++ architecture trained with Gaussian flow matching, not a new
+   diffusion objective or a replacement for BEVFormer's ResNet50 backbone.
+2. [x] **Verify and profile the resource-sized configuration.**
+   `configs/sanitization/flowpure_ddpmpp.yaml`: width 96, multipliers `[1,2,2,4,4]`,
+   two encoder blocks and three decoder blocks per scale, attention at stride 16
+   and the bottleneck, query chunks of 256, dropout 0.1. There are 68,069,091
+   parameters. Padding maps 450x800 to 464x800, then crops output back; the
+   coarsest map is 29x50. No attention above 4,096 spatial tokens is permitted.
+   Two RTX PRO 6000 GPUs, physical batch 2, accumulation 16, global image batch
+   64, FP32 and TF32 off: measured **17.08 s/update**, **37.10 GiB allocated /
+   46.51 GiB reserved per GPU**. The requested four epochs project to
+   **51.3 h (2.14 days)**, scaled from the original ten-epoch profile,
+   including validation but excluding startup/checkpoint I/O/preemption and
+   changing contention. Six-camera, ten-interval purification takes **9.48 s**,
+   excluding detector/decode. No real-time inference claim is supported.
+   Report: `outputs/sanitization/flowpure/ddpmpp/pid3184089_20261109-193741/runtime_estimate.json`.
+   All **92 FlowPure/training/adversarial tests passed**, including dense-versus-
+   chunked attention gradients, dropout resume, CPU DDP and both model-loading paths.
+   The profile restored its temporary updates and saved no trained weights.
+   A real two-keyframe/six-camera integration check also passed through the frozen
+   detector with continuous purified history and finite outputs. Joint inference
+   peak: 4.06 GiB allocated / 6.78 GiB reserved. This used untrained purifier
+   weights and establishes interface compatibility only; no mAP claim follows.
+   Report: `outputs/sanitization/flowpure/ddpmpp/bevformer_integration.json`.
+   Profiling emitted nonfatal PyTorch DDP efficiency warnings (unused-parameter
+   scanning and a 1x1-convolution gradient layout); measured cost includes them.
+3. [ ] **Start fresh and complete the four-epoch training after committing.** Keep Gaussian
+   sigma_max 0.3, uniform time, velocity MSE and Adam 2e-4 with zero weight decay.
+   The requested full horizon is four epochs / 10,552 updates to limit training
+   cost (about 1.5 times the compact U-Net's measured 33.9 h). No EMA, feature loss,
+   alternative noise schedule or dataset change is included in this architecture
+   comparison. Compact weights cannot initialize or resume DDPM++; start a new run.
+   The required training-only overfit check passed: 200 disposable updates on a
+   fixed 128x128 camera crop reduced CFM from 0.09011 to 0.000287 (99.68%). Its
+   weights were discarded. Report: `outputs/sanitization/flowpure/ddpmpp/training_preflight.json`.
+   The first launch stopped after update 500 without completing epoch validation.
+   Its checkpoint, metadata and launcher records were deleted at the user's
+   request; equivalent resume is no longer available. The host rebooted after
+   launch, but the exact interruption cause/time is not established.
+   Commit the reviewed changes before launching a fresh run with the same YAML.
+   Expected full duration is about 51.3 h, subject to I/O and cluster contention.
+   Save new metadata and weights under `logs/sanitization/flowpure/ddpmpp/DDPMPlusPlus/`
+   with a new run identifier. Log every 25 updates, checkpoint every 100 updates,
+   and validate/select best weights each epoch. Training has not been restarted;
+   no post-training detector evaluation is queued.
+4. [ ] **Evaluate trained DDPM++ on the paired development fixture.** Use all six
+   cameras, sigma 0.05, ten Euler intervals, seeds 42/43/44 and each arm's own
+   continuous purified history. Compare against the original and uniformly
+   fine-tuned compact models. Keep the 5% mean clean-cost gate (clean mAP at least
+   0.323698 on the 81-frame fixture); report all seeds and recovery, not only CFM.
+   Neither a larger model nor Gaussian reconstruction establishes robustness.
+5. [ ] **Confirm on broader development data, then freeze settings.** The existing
+   continuous pilot covers only two of 30 development scenes; additional matched
+   clean/PGD coverage must be generated and its cost reviewed. Keep the 120
+   evaluation scenes out of sanitizer selection. Full evaluation remains on hold.
+6. [ ] **Evaluate accepted settings on retained full corpora.** Preserve isolated
+   and continuous protocols as separate reports, with independent arm histories,
+   three full-trajectory replicates, per-class/localization metrics, benign cost,
+   recovery, runtime, memory and clipping. Never pool detections across seeds.
+7. [ ] **Step 3e — Adaptive white-box evaluation.** After non-adaptive acceptance,
+   use PGD/EOT through the actual purifier, clamp, normalization and full decoder
+   gradients. Freeze weights; hold preceding BEV fixed during trials and commit
+   only the selected processed observation. Check fixed-noise gradients, fresh-draw
+   attack success and budget/EOT sufficiency. The no-gradient replay adapter is
+   not this path; no silent identity/BPDA or fewer-step substitute is permitted.
 
 ## Fixed Experimental Contracts
 
@@ -96,11 +159,13 @@ remains on hold; small-object/video inspection is still pending.
   `t ~ Uniform(0,1)`, target velocity `x1-x0`, MSE, paired clean/noisy images.
   `sigma_max=0.3` is standard deviation, not variance; extra CFM path noise is
   zero. No transport rematching, PGD training pairs or `[-1,1]` conversion.
+  The explicitly named late-time fine-tuning arm changes only the time sampling
+  distribution relative to its matched control; fixed-noise validation stays uniform.
 - Inference starts at `y + sigma*z`, at `1-sigma/sigma_max`, and integrates to 1
   using successive Euler time-grid differences. Do not clip noisy endpoints or
   intermediate states. Clamp only final RGB and report clipping. Injected Gaussian
   sigma is not a bound or guarantee for adversarial perturbations.
-- Use one shared image-only U-Net for all six cameras, without oracle camera
+- Use one shared image-only velocity model for all six cameras, without oracle camera
   selection, labels or clean references at inference. Noise is local and keyed by
   sample/camera/replicate, stable across micro-batching and paired across sanitized
   arms. Each continuous arm owns its processed history; isolated evaluation keeps
@@ -152,8 +217,9 @@ results remain separately labeled; they do not replace the corrected corpora.
   `outputs/sanitization/flowpure/flowpure-development-20261108-031136-summary.json`.
 - Implemented evaluator: `src/engine/flowpure_evaluation.py`, processor in
   `src/engine/observation_processing.py`, CLI `scripts/evaluate_robustness.py`.
-  Last recorded verification: 72 FlowPure/adversarial and six visualization tests
-  passed; training integration previously passed 24 focused checks. These verify
+  Last recorded verification: 73 FlowPure/adversarial tests passed, including the
+  optional history control; six visualization and 24 focused training checks
+  passed previously. These verify
   implementation behavior, not adaptive robustness or development acceptance.
 
 ## Retired Directions and Scientific Limits
@@ -165,7 +231,8 @@ results remain separately labeled; they do not replace the corrected corpora.
   sanitizer. Remove these alternatives from the implementation backlog.
 - **Not scheduled:** burst PGD, extra temporal/camera/native-resolution sweeps,
   joint sequence attacks, broad noise/architecture searches, library migration
-  to `flow_matching`, and speculative larger-network or detector-aware retraining.
+  to `flow_matching`, and unbounded architecture searches or detector-aware retraining.
+  The explicitly authorized DDPM++ build is the sole current architecture follow-up.
   Existing supported protocols/configs stay available; this is plan retirement,
   not authorization to delete compatible code or retained corpora. Reopening one
   of these studies requires a new explicit decision after the bounded diagnostics.

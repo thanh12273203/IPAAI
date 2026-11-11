@@ -1268,12 +1268,13 @@ def test_identity_replay_checks_saved_noise_predictions(corpus_setup: Tuple) -> 
     assert status['completed_samples'] == 0
 
 
-@pytest.mark.parametrize('protocol', ['isolated', 'continuous'])
+@pytest.mark.parametrize('protocol, history_diagnostic', [('isolated', False), ('continuous', False), ('continuous', True)])
 def test_flowpure_replay_uses_independent_processed_history(
     corpus_setup: Tuple,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
-    protocol: str
+    protocol: str,
+    history_diagnostic: bool
 ) -> None:
     from dataclasses import replace
 
@@ -1317,6 +1318,14 @@ def test_flowpure_replay_uses_independent_processed_history(
             return torch.zeros_like(images)
 
     monkeypatch.setattr('src.engine.flowpure_evaluation.FlowPureObservationProcessor', ShiftProcessor)
+    candidates = {}
+    original_candidate = TemporalBEVState.candidate
+    def candidate(state: TemporalBEVState, model: torch.nn.Module, batch: Dict, **kwargs: object) -> object:
+        result = original_candidate(state, model, batch, **kwargs)
+        candidates.setdefault((id(state), result.token), (batch['images'].clone(), result.bev.clone()))
+        return result
+
+    monkeypatch.setattr(TemporalBEVState, 'candidate', candidate)
     commits = []
     original_commit = TemporalBEVState.commit
     def commit(state: TemporalBEVState, candidate: object) -> None:
@@ -1326,17 +1335,26 @@ def test_flowpure_replay_uses_independent_processed_history(
     monkeypatch.setattr(TemporalBEVState, 'commit', commit)
     reports = []
     for seed in (42, 43):
-        reports.append(evaluate_flowpure(config, 'original', experiment, checkpoint, f'paired-{seed}', seed=seed))
+        reports.append(evaluate_flowpure(
+            config,
+            'original',
+            experiment,
+            checkpoint,
+            f'paired-{seed}',
+            seed=seed,
+            history_diagnostic=history_diagnostic
+        ))
 
     first = json.loads(reports[0].read_text())
     assert first['num_samples'] == len(dataset.sample_tokens)
     assert first['saved_predictions_verified'] and first['saved_metrics_match_exactly']
     assert first['reconstruction_mse'] == pytest.approx(0.0001, rel=1e-5)
     assert first['paired']['clean_cost_absolute'] == 0
-    # Five independently owned states, committed once each per keyframe.
-    trajectory = commits[:5 * len(dataset.sample_tokens)]
-    assert len({item[0] for item in trajectory}) == 5
-    for offset in range(0, len(trajectory), 5):
+    # Each arm owns its state and commits once per keyframe.
+    arm_count = 6 if history_diagnostic else 5
+    trajectory = commits[:arm_count * len(dataset.sample_tokens)]
+    assert len({item[0] for item in trajectory}) == arm_count
+    for offset in range(0, len(trajectory), arm_count):
         clean, _, pgd, sanitized_clean, sanitized_pgd = trajectory[offset:offset + 5]
         if protocol == 'isolated':
             torch.testing.assert_close(clean[2], sanitized_clean[2], rtol=0, atol=0)
@@ -1345,12 +1363,42 @@ def test_flowpure_replay_uses_independent_processed_history(
             assert sanitized_clean[2] > clean[2]
             assert sanitized_pgd[2] > pgd[2]
 
+        if history_diagnostic:
+            torch.testing.assert_close(clean[2], trajectory[offset + 5][2], rtol=0, atol=0)
+            processed = candidates[(sanitized_clean[0], sanitized_clean[1])]
+            control = candidates[(trajectory[offset + 5][0], trajectory[offset + 5][1])]
+            torch.testing.assert_close(processed[0], control[0], rtol=0, atol=0)
+            if offset // arm_count % 3 == 0:
+                torch.testing.assert_close(processed[1], control[1], rtol=0, atol=0)
+            else:
+                assert processed[1] > control[1]
+
     # Equal clean/PGD inputs restart from no history. Noise-control draws differ
     # by sample identity, so their first-scene values need not be identical.
     for arm in (0, 2, 3, 4):
-        torch.testing.assert_close(trajectory[arm][2], trajectory[15 + arm][2], rtol=0, atol=0)
+        torch.testing.assert_close(trajectory[arm][2], trajectory[3 * arm_count + arm][2], rtol=0, atol=0)
 
     summary = summarize_flowpure_evaluations(reports, tmp_path / 'summary.json')
     assert json.loads(summary.read_text())['seeds'] == [42, 43]
+    assert json.loads(summary.read_text())['history_diagnostic'] == history_diagnostic
     with pytest.raises(ValueError, match='distinct'):
         summarize_flowpure_evaluations([reports[0], reports[0]], tmp_path / 'invalid.json')
+
+    if history_diagnostic:
+        assert 'history_comparison' in first
+        mixed = json.loads(reports[1].read_text())
+        mixed['history_diagnostic'] = False
+        mixed_path = tmp_path / 'mixed.json'
+        mixed_path.write_text(json.dumps(mixed))
+        with pytest.raises(ValueError, match='diagnostic arms'):
+            summarize_flowpure_evaluations([reports[0], mixed_path], tmp_path / 'mixed-summary.json')
+
+        with pytest.raises(ValueError, match='requires a continuous corpus'):
+            evaluate_flowpure(
+                replace(config, protocol='isolated'),
+                'original',
+                experiment,
+                checkpoint,
+                'invalid-history',
+                history_diagnostic=True
+            )

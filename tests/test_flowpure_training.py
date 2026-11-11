@@ -1,3 +1,4 @@
+import hashlib
 import json
 import subprocess
 import sys
@@ -5,7 +6,7 @@ import time
 from dataclasses import replace
 from datetime import timedelta
 from pathlib import Path
-from typing import Iterator, Tuple
+from typing import Iterator, Tuple, Union
 
 import numpy as np
 import pytest
@@ -20,8 +21,9 @@ from torch.utils.data import Subset
 
 from src.configs import FlowPureExperiment, FlowPureTrainConfig
 from src.engine import FlowPureTrainer, profile_flowpure
-from src.models import FlowVelocityUNet
-from src.utils.data import CAMERA_CHANNELS, FlowPureDataset, ImagePreprocessor
+from src.engine.flowpure_evaluation import _load_purifier
+from src.models import DDPMPlusPlus, FlowVelocityUNet
+from src.utils.data import CAMERA_CHANNELS, FlowPureDataset, ImagePreprocessor, artifact_sha256
 
 
 @pytest.fixture(autouse=True)
@@ -96,8 +98,17 @@ def _datasets(root: Path, count: int = 13) -> Tuple[Subset, Subset]:
     return Subset(train, range(count)), Subset(validation, range(5))
 
 
-def _model() -> FlowVelocityUNet:
+def _model(architecture: str = 'compact', dropout: float = 0.1) -> Union[DDPMPlusPlus, FlowVelocityUNet]:
     torch.manual_seed(71)
+    if architecture == 'ddpmpp':
+        return DDPMPlusPlus(
+            width=8,
+            channel_multipliers=(1, 2),
+            blocks_per_scale=1,
+            attention_levels=(1,),
+            dropout=dropout
+        )
+
     return FlowVelocityUNet(width=8, channel_multipliers=(1, 2), blocks_per_scale=1)
 
 
@@ -180,17 +191,18 @@ def test_sample_weighted_accumulation_matches_physical_batch(camera_root: Path) 
 
 
 @pytest.mark.parametrize('stop', [2, 4])
-def test_resume_matches_uninterrupted_updates_and_scheduler(camera_root: Path, stop: int) -> None:
+@pytest.mark.parametrize('architecture', ['compact', 'ddpmpp'])
+def test_resume_matches_uninterrupted_updates_and_scheduler(camera_root: Path, stop: int, architecture: str) -> None:
     train, validation = _datasets(camera_root)
     reference_config = _config(camera_root / 'reference')
-    reference = FlowPureTrainer(_model(), train, validation, reference_config, device='cpu')
+    reference = FlowPureTrainer(_model(architecture), train, validation, reference_config, device='cpu')
     reference.train()
     config = replace(reference_config, logging_dir=str(camera_root / 'resumed'), max_optimizer_steps=stop)
-    interrupted = FlowPureTrainer(_model(), train, validation, config, device='cpu')
+    interrupted = FlowPureTrainer(_model(architecture), train, validation, config, device='cpu')
     interrupted.train()
     checkpoint = interrupted.checkpoint_path
     resumed = FlowPureTrainer(
-        _model(),
+        _model(architecture),
         train,
         validation,
         replace(config, max_optimizer_steps=None, num_workers=1),
@@ -213,7 +225,7 @@ def test_resume_matches_uninterrupted_updates_and_scheduler(camera_root: Path, s
     assert len(list(Path(resumed.checkpoints_dir).glob('*.pt'))) == 1
     assert len(list(Path(resumed.best_models_dir).glob('*.pt'))) == 1
     assert len(Path(resumed.logging_path).read_text().splitlines()) == 3
-    wrong = FlowPureTrainer(_model(), train, validation, replace(config, sigma_max=0.2), device='cpu')
+    wrong = FlowPureTrainer(_model(architecture), train, validation, replace(config, sigma_max=0.2), device='cpu')
     with pytest.raises(ValueError, match="settings"):
         wrong.load_checkpoint(checkpoint)
 
@@ -238,7 +250,120 @@ def test_validation_pairs_are_fixed_without_consuming_training_rng(camera_root: 
         assert torch.equal(batched, torch.cat([pair[index] for pair in single_pairs]))
 
 
-def _distributed_worker(rank: int, directory: str) -> None:
+def test_late_time_sampling_preserves_noise_and_uniform_validation(camera_root: Path) -> None:
+    train, validation = _datasets(camera_root)
+    config = replace(_config(camera_root / 'uniform'), seed=45)
+    uniform = FlowPureTrainer(_model(), train, validation, config, device='cpu')
+    focused = FlowPureTrainer(
+        _model(),
+        train,
+        validation,
+        replace(config, logging_dir=str(camera_root / 'focused'), late_time_probability=0.5),
+        device='cpu'
+    )
+    images = torch.full((2048, 3, 2, 2), 0.5)
+    ids = [f'image-{index}' for index in range(len(images))]
+    before = torch.get_rng_state().clone()
+    original = uniform._pair(images, ids)
+    mixed = focused._pair(images, ids)
+    assert torch.equal(before, torch.get_rng_state())
+    assert torch.equal(original[2], mixed[2])
+    assert ((mixed[0] >= 0) & (mixed[0] < 1)).all()
+    assert float((original[0] >= 5 / 6).float().mean()) == pytest.approx(1 / 6, abs=0.04)
+    assert float((mixed[0] >= 5 / 6).float().mean()) == pytest.approx(7 / 12, abs=0.04)
+    for index in range(2):
+        seed = int.from_bytes(hashlib.sha256(json.dumps([45, 0, ids[index]]).encode()).digest()[:8], 'little') % (2 ** 63)
+        generator = torch.Generator().manual_seed(seed)
+        assert original[0][index] == torch.rand((), generator=generator)
+        expected_noise = torch.randn(images[index].shape, generator=generator)
+        assert torch.equal(original[2][index], images[index] - (images[index] + 0.3 * expected_noise))
+        single = focused._pair(images[index:index + 1], ids[index:index + 1])
+        for batch, value in zip(mixed, single):
+            assert torch.equal(batch[index:index + 1], value)
+
+    for left, right in zip(uniform._pair(images, ids, True), focused._pair(images, ids, True)):
+        assert torch.equal(left, right)
+
+    assert uniform.evaluate() == focused.evaluate()
+    assert uniform.validation_bins == focused.validation_bins
+    bins = focused.validation_bins.values()
+    assert sum(item['count'] for item in bins) == len(validation)
+    weighted = sum(item['loss'] * item['count'] for item in bins if item['count']) / len(validation)
+    assert weighted == pytest.approx(focused._validation_metrics['loss'], rel=1e-6)
+    for changes in [{'late_time_probability': 1}, {'late_time_probability': float('nan')}, {'late_time_start': 0}]:
+        with pytest.raises(ValueError, match='late_time'):
+            replace(config, **changes)
+
+
+def test_weight_initialization_and_mid_epoch_final_export(camera_root: Path) -> None:
+    train, validation = _datasets(camera_root)
+    source = FlowPureTrainer(
+        _model(),
+        train,
+        validation,
+        replace(_config(camera_root / 'parent'), max_optimizer_steps=1),
+        device='cpu'
+    )
+    source.train()
+    parent = source.export_final()
+    parent_hash = artifact_sha256(parent)
+    config = replace(
+        _config(camera_root / 'child'),
+        seed=45,
+        optimizer={'name': 'adam', 'kwargs': {'lr': 5e-5}},
+        scheduler=None,
+        late_time_probability=0.5,
+        max_optimizer_steps=2
+    )
+    child = FlowPureTrainer(_model(), train, validation, config, device='cpu')
+    name = child.run_name
+    child.initialize_weights(parent)
+    assert child.run_name == name and child.log_dir != source.log_dir
+    assert child.optimizer_step == child.micro_step == 0
+    assert not child.optimizer.state and child.optimizer.param_groups[0]['lr'] == 5e-5
+    assert child._contract['initialization']['weights_sha256'] == parent_hash
+    for key, value in source.model_module.state_dict().items():
+        assert torch.equal(value, child.model_module.state_dict()[key])
+
+    with pytest.raises(RuntimeError, match='completed training horizon'):
+        child.export_final()
+
+    child.train()
+    final = child.export_final()
+    report = json.loads((Path(child.log_dir) / name / 'final.json').read_text())
+    assert report['status'] == 'complete' and report['optimizer_step'] == 2
+    assert child._epoch == 0 and child._batch_offset > 0
+    assert sum(row['count'] for row in report['time_bins'].values()) == len(validation)
+    assert report['selection'] == 'fixed_terminal_update'
+    assert not Path(child.best_model_path).exists()
+    checkpoint = torch.load(child.checkpoint_path, weights_only=True)
+    for key, value in torch.load(final, weights_only=True).items():
+        assert torch.equal(value, checkpoint['model'][key])
+
+    resumed = FlowPureTrainer(_model(), train, validation, config, device='cpu')
+    resumed.load_checkpoint(child.checkpoint_path)
+    assert resumed._contract['initialization'] == child._contract['initialization']
+    with pytest.raises(RuntimeError, match='fresh training run'):
+        resumed.initialize_weights(parent)
+
+    wrong = FlowPureTrainer(_model(), train, validation, replace(config, late_time_probability=0.), device='cpu')
+    with pytest.raises(ValueError, match='settings differ'):
+        wrong.load_checkpoint(child.checkpoint_path)
+
+    assert artifact_sha256(parent) == parent_hash
+    legacy = torch.load(source.checkpoint_path, weights_only=True)
+    legacy['contract'].pop('initialization')
+    for key in ['late_time_probability', 'late_time_start']:
+        legacy['contract']['train'].pop(key)
+
+    legacy_path = camera_root / 'legacy.pt'
+    torch.save(legacy, legacy_path)
+    restored = FlowPureTrainer(_model(), train, validation, source.train_config, device='cpu')
+    restored.load_checkpoint(str(legacy_path))
+    assert restored.optimizer_step == source.optimizer_step
+
+
+def _distributed_worker(rank: int, directory: str, architecture: str) -> None:
     torch.set_num_threads(1)
     root = Path(directory)
     dist.init_process_group(
@@ -250,11 +375,11 @@ def _distributed_worker(rank: int, directory: str) -> None:
     )
     try:
         train, validation = _datasets(root, count=12)
-        config = replace(_config(root / 'distributed'), num_epochs=1, scheduler=None)
-        full = FlowPureTrainer(_model(), train, validation, config, device='cpu')
+        config = replace(_config(root / 'distributed'), num_epochs=1, scheduler=None, late_time_probability=0.5)
+        full = FlowPureTrainer(_model(architecture, dropout=0.), train, validation, config, device='cpu')
         full.train()
         stopped = FlowPureTrainer(
-            _model(),
+            _model(architecture, dropout=0.),
             train,
             validation,
             replace(config, max_optimizer_steps=1, logging_dir=str(root / 'distributed-resume')),
@@ -262,7 +387,7 @@ def _distributed_worker(rank: int, directory: str) -> None:
         )
         stopped.train()
         resumed = FlowPureTrainer(
-            _model(),
+            _model(architecture, dropout=0.),
             train,
             validation,
             replace(stopped.train_config, max_optimizer_steps=None),
@@ -270,6 +395,7 @@ def _distributed_worker(rank: int, directory: str) -> None:
         )
         resumed.load_checkpoint(stopped.checkpoint_path)
         resumed.train()
+        resumed.export_final()
         assert resumed.history == full.history
         for name, value in full.model_module.state_dict().items():
             assert torch.equal(value, resumed.model_module.state_dict()[name])
@@ -277,6 +403,7 @@ def _distributed_worker(rank: int, directory: str) -> None:
         torch.save({
             'weights': full.model_module.state_dict(),
             'history': full.history,
+            'time_bins': resumed.validation_bins,
             'step': full.optimizer_step,
             'run_name': full.run_name
         }, root / f'rank-{rank}.pt')
@@ -284,12 +411,13 @@ def _distributed_worker(rank: int, directory: str) -> None:
         dist.destroy_process_group()
 
 
-def test_ddp_accumulation_validation_and_resume(camera_root: Path) -> None:
+@pytest.mark.parametrize('architecture', ['compact', 'ddpmpp'])
+def test_ddp_accumulation_validation_and_resume(camera_root: Path, architecture: str) -> None:
     train, validation = _datasets(camera_root, count=12)
-    config = replace(_config(camera_root / 'single'), num_epochs=1, batch_size=4, scheduler=None)
-    reference = FlowPureTrainer(_model(), train, validation, config, device='cpu')
+    config = replace(_config(camera_root / 'single'), num_epochs=1, batch_size=4, scheduler=None, late_time_probability=0.5)
+    reference = FlowPureTrainer(_model(architecture, dropout=0.), train, validation, config, device='cpu')
     reference.train()
-    context = mp.spawn(_distributed_worker, args=(str(camera_root),), nprocs=2, join=False)
+    context = mp.spawn(_distributed_worker, args=(str(camera_root), architecture), nprocs=2, join=False)
     deadline = time.monotonic() + 100
     try:
         while not context.join(timeout=1):
@@ -308,6 +436,12 @@ def test_ddp_accumulation_validation_and_resume(camera_root: Path) -> None:
     assert primary['run_name'] == secondary['run_name']
     assert primary['step'] == secondary['step'] == reference.optimizer_step == 2
     assert primary['history']['val_loss'] == pytest.approx(reference.history['val_loss'], rel=1e-5)
+    assert sum(row['count'] for row in primary['time_bins'].values()) == len(validation)
+    assert primary['time_bins'] == secondary['time_bins']
+    for name, row in primary['time_bins'].items():
+        assert row['count'] == reference.validation_bins[name]['count']
+        assert row['loss'] == pytest.approx(reference.validation_bins[name]['loss'], rel=1e-5)
+
     for name, value in reference.model_module.state_dict().items():
         torch.testing.assert_close(value, primary['weights'][name], rtol=1e-4, atol=1e-6)
         assert torch.equal(primary['weights'][name], secondary['weights'][name])
@@ -394,7 +528,8 @@ def test_profile_restores_updates_rng_and_failure_state(camera_root: Path, monke
         assert torch.equal(before[name], value)
 
 
-def test_training_cli_profiles_trains_and_resumes(camera_root: Path) -> None:
+@pytest.mark.parametrize('architecture', ['compact', 'ddpmpp'])
+def test_training_cli_profiles_trains_and_resumes(camera_root: Path, architecture: str) -> None:
     source = Path(__file__).resolve().parents[1] / 'configs/sanitization/flowpure.yaml'
     payload = yaml.safe_load(source.read_text())
     payload['experiment'].update(device='cpu', effective_batch_size=4)
@@ -404,6 +539,9 @@ def test_training_cli_profiles_trains_and_resumes(camera_root: Path) -> None:
         image_size=[9, 13]
     )
     payload['model'].update(width=8, channel_multipliers=[1, 2], blocks_per_scale=1)
+    if architecture == 'ddpmpp':
+        payload['model'].update(architecture='ddpmpp', attention_levels=[1], dropout=0.1)
+
     payload['train'].update(
         batch_size=2,
         num_workers=0,
@@ -443,6 +581,45 @@ def test_training_cli_profiles_trains_and_resumes(camera_root: Path) -> None:
     checkpoint = torch.load(checkpoints[0], weights_only=True)
     assert checkpoint['optimizer_step'] == 2
     assert len(list((camera_root / 'cli-logs').glob('*/checkpoints/*.pt'))) == 1
+
+    parent = next((camera_root / 'cli-logs').glob('*/final/*.pt'))
+    experiment = FlowPureExperiment.load(config)
+    snapshot = parent.parent.parent / parent.stem / 'training_experiment.json'
+    if architecture == 'compact':
+        legacy = json.loads(snapshot.read_text())
+        for key in ['architecture', 'attention_levels', 'attention_chunk_size', 'dropout']:
+            legacy['model'].pop(key)
+
+        snapshot.write_text(json.dumps(legacy))
+
+    purifier = _load_purifier(experiment, parent, torch.device('cpu'), str(camera_root / 'scenes.json'))
+    assert isinstance(purifier.velocity_model, DDPMPlusPlus if architecture == 'ddpmpp' else FlowVelocityUNet)
+    for key, value in torch.load(parent, weights_only=True).items():
+        assert torch.equal(value, purifier.velocity_model.state_dict()[key])
+
+    mismatch = replace(experiment, model=replace(experiment.model, width=16))
+    with pytest.raises(ValueError, match='architecture differs'):
+        _load_purifier(mismatch, parent, torch.device('cpu'), str(camera_root / 'scenes.json'))
+
+    payload['train'].update(
+        logging_dir=str(camera_root / 'cli-finetune'),
+        late_time_probability=0.5,
+        max_optimizer_steps=1
+    )
+    config.write_text(yaml.safe_dump(payload))
+    result = subprocess.run(
+        command + ['--train', '--init-weights', str(parent)],
+        capture_output=True,
+        text=True,
+        timeout=45
+    )
+    assert result.returncode == 0, result.stderr
+    final = next((camera_root / 'cli-finetune').glob('*/*/final.json'))
+    initial = json.loads((final.parent / 'initial_validation.json').read_text())
+    assert initial['validation']['loss'] > 0
+    assert json.loads(final.read_text())['optimizer_step'] == 1
+    contract = json.loads((final.parent / 'config.json').read_text())
+    assert contract['initialization']['weights_sha256'] == artifact_sha256(parent)
 
 
 

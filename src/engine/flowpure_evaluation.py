@@ -22,9 +22,9 @@ from .adversarial_corpus import (
 )
 from .observation_processing import FlowPureObservationProcessor, _process_observation
 from .temporal import TemporalBEVState
-from ..configs import FlowPureExperiment, PGDCorpusConfig
+from ..configs import FlowPureExperiment, FlowPureModelConfig, PGDCorpusConfig
 from ..contracts import BEVBatch, DetectionData
-from ..models import FlowVelocityUNet, GaussianFlowPure
+from ..models import GaussianFlowPure, build_flow_velocity_model
 from ..utils import NuScenesDetectionMetrics
 from ..utils.data import (
     CAMERA_CHANNELS,
@@ -90,8 +90,9 @@ def _load_purifier(
     metadata = checkpoint.parent.parent / checkpoint.stem
     contract = json.loads((metadata / 'config.json').read_text(encoding='utf-8'))
     launch = json.loads((metadata / 'training_experiment.json').read_text(encoding='utf-8'))
-    expected_model = json.loads(json.dumps(asdict(experiment.model)))
-    if contract['format'] != 'flowpure_training_v1' or launch['model'] != expected_model:
+    # Missing architecture/options in historical snapshots mean the original compact model.
+    saved_model = FlowPureModelConfig(**launch['model'])
+    if contract['format'] != 'flowpure_training_v1' or saved_model != experiment.model:
         raise ValueError("FlowPure checkpoint architecture differs from the selected configuration.")
     if contract['train']['sigma_max'] != experiment.flow.sigma_max or contract['precision'] != 'fp32':
         raise ValueError("FlowPure training noise or precision differs from the selected configuration.")
@@ -100,7 +101,7 @@ def _load_purifier(
     if contract['train_dataset']['manifest_sha256'] != artifact_sha256(manifest_path):
         raise ValueError("FlowPure and the detector must use the same frozen scene partition.")
 
-    model = FlowVelocityUNet(**asdict(experiment.model))
+    model = build_flow_velocity_model(experiment.model)
     model.load_state_dict(torch.load(checkpoint, map_location='cpu', weights_only=True))
     return GaussianFlowPure(model, **asdict(experiment.flow)).to(device).eval().requires_grad_(False)
 
@@ -113,7 +114,8 @@ def evaluate_flowpure(
     checkpoint: Path,
     run_name: str,
     seed: int = 42,
-    save_video: bool = False
+    save_video: bool = False,
+    history_diagnostic: bool = False
 ) -> Path:
     """
     Evaluate one seeded FlowPure trajectory against a complete saved PGD corpus.
@@ -134,6 +136,10 @@ def evaluate_flowpure(
         Full-trajectory replicate seed, paired across sanitized arms.
     save_video : bool
         Write two six-camera prediction comparison videos at keyframe rate.
+    history_diagnostic : bool
+        Add a clean-only control using the identical purified current image but
+        unprocessed clean prehistory. Requires a continuous corpus; this control
+        is diagnostic and must not replace deployment evaluation.
 
     Returns
     -------
@@ -155,6 +161,8 @@ def evaluate_flowpure(
 
     if config.protocol not in ('isolated', 'continuous'):
         raise ValueError("FlowPure evaluation supports isolated or continuous corpora.")
+    if history_diagnostic and config.protocol != 'continuous':
+        raise ValueError("The clean-history diagnostic requires a continuous corpus.")
 
     root = Path(config.artifact_dir) / corpus_name
     output = Path(experiment.evaluation.output_dir) / run_name
@@ -213,6 +221,7 @@ def evaluate_flowpure(
         'seed': seed,
         'rng': 'sha256_sample_camera_seed_v1',
         'save_video': save_video,
+        'history_diagnostic': history_diagnostic,
         'torch_version': str(torch.__version__),
         'cuda_version': torch.version.cuda,
         'precision': 'fp32',
@@ -221,11 +230,13 @@ def evaluate_flowpure(
         'purifier_cudnn_tf32': False
     })
     arms = ('clean', 'random_noise', 'pgd', 'sanitized_clean', 'sanitized_pgd')
-    states = {arm: TemporalBEVState() for arm in arms}
-    metrics = {arm: NuScenesDetectionMetrics() for arm in arms}
+    diagnostic_arm = 'sanitized_clean_clean_history'
+    evaluated_arms = arms + (diagnostic_arm,) if history_diagnostic else arms
+    states = {arm: TemporalBEVState() for arm in evaluated_arms}
+    metrics = {arm: NuScenesDetectionMetrics() for arm in evaluated_arms}
     recorded = {arm: NuScenesDetectionMetrics() for arm in arms[:3]}
     writers = {}
-    timing = {arm: 0. for arm in arms}
+    timing = {arm: 0. for arm in evaluated_arms}
     processing = {'sanitized_clean': 0., 'sanitized_pgd': 0.}
     completed = 0
     started = time.perf_counter()
@@ -298,6 +309,33 @@ def evaluate_flowpure(
                     _synchronize(device)
                     timing[arm] += time.perf_counter() - before
 
+                if history_diagnostic:
+                    # Reuse the exact purified image, without another noise draw.
+                    # The control owns its state and commits only clean observations.
+                    _synchronize(device)
+                    before = time.perf_counter()
+                    candidate = _candidate(
+                        inference.model,
+                        states[diagnostic_arm],
+                        batch,
+                        observations['sanitized_clean'],
+                        transform
+                    )
+                    decoded = inference.model.detection_head.decode(candidate.output)[0]
+                    metrics[diagnostic_arm].update(batch['sample_tokens'], [decoded], batch['targets'])
+                    _commit_observation(
+                        inference.model,
+                        states[diagnostic_arm],
+                        candidate,
+                        batch,
+                        rgb,
+                        transform,
+                        'isolated',
+                        diagnostic_arm
+                    )
+                    _synchronize(device)
+                    timing[diagnostic_arm] += time.perf_counter() - before
+
                 if save_video:
                     for base in ('clean', 'pgd'):
                         frame = _comparison_frame(
@@ -349,6 +387,7 @@ def evaluate_flowpure(
         report = {
             'status': 'complete',
             'protocol': config.protocol,
+            'history_diagnostic': history_diagnostic,
             'corpus_name': corpus_name,
             'seed': seed,
             'flow_settings': asdict(experiment.flow),
@@ -374,6 +413,12 @@ def evaluate_flowpure(
             'peak_reserved_gib': torch.cuda.max_memory_reserved(device) / 2 ** 30 if device.type == 'cuda' else None,
             'metric_scope': "Prepared-box local diagnostics; non-adaptive saved-attack recovery only."
         }
+        if history_diagnostic:
+            report['history_comparison'] = {
+                'clean_history_minus_processed_history_mAP': results[diagnostic_arm]['mAP'] - results['sanitized_clean']['mAP'],
+                'scope': "Clean-only control; identical purified current inputs, independent clean prehistory. Not deployment performance."
+            }
+
         _write_json(output / 'metrics.json', report)
         _write_json(logs / 'status.json', {'status': 'complete', 'completed_samples': completed})
     except Exception as error:
@@ -413,6 +458,12 @@ def summarize_flowpure_evaluations(reports: Sequence[Path], destination: Path) -
     for item in values:
         if item['status'] != 'complete':
             raise ValueError("All replicate evaluations must be complete.")
+        if (
+            item.get('history_diagnostic', False) != reference.get('history_diagnostic', False)
+            or item['arms'].keys() != reference['arms'].keys()
+        ):
+            raise ValueError("Replicate diagnostic arms differ.")
+
         for key in ('protocol', 'corpus_name', 'sample_tokens', 'provenance', 'flow_settings', 'camera_batch_size'):
             if item[key] != reference[key]:
                 raise ValueError(f"Replicate `{key}` differs.")
@@ -432,6 +483,7 @@ def summarize_flowpure_evaluations(reports: Sequence[Path], destination: Path) -
         'reports': [str(path) for path in reports],
         'report_sha256': [artifact_sha256(path) for path in reports],
         'seeds': [item['seed'] for item in values],
+        'history_diagnostic': reference.get('history_diagnostic', False),
         'arms': summary,
         'paired': [item['paired'] for item in values],
         'scope': "Independent full trajectories; detections are not pooled across draws."

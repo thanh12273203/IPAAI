@@ -13,7 +13,7 @@ import torch.multiprocessing as mp
 
 from src.configs import FlowPureExperiment
 from src.engine import FlowPureTrainer, profile_flowpure
-from src.models import FlowVelocityUNet
+from src.models import build_flow_velocity_model
 from src.utils import cleanup_ddp, set_seed, setup_ddp
 from src.utils.data import FlowPureDataset, artifact_sha256
 
@@ -21,7 +21,9 @@ from src.utils.data import FlowPureDataset, artifact_sha256
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Profile or train Gaussian FlowPure from YAML")
     parser.add_argument('--config-path', '--config', type=Path, default=Path('configs/sanitization/flowpure.yaml'), help="Path to the FlowPure YAML configuration")
-    parser.add_argument('--checkpoint-path', '--resume', type=Path, help="Restore a training checkpoint with --train")
+    initialization = parser.add_mutually_exclusive_group()
+    initialization.add_argument('--checkpoint-path', '--resume', type=Path, help="Restore a training checkpoint with --train")
+    initialization.add_argument('--init-weights', type=Path, help="Initialize compatible weights with fresh optimization state")
     parser.add_argument('--check-config', action='store_true', help="Validate and print resolved settings without loading data")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--profile-only', action='store_true', help="Measure cost and exit; this is the default")
@@ -84,11 +86,14 @@ def main(
     profile_only: bool = True,
     benchmark_warmup: int = 1,
     benchmark_updates: int = 3,
-    benchmark_validation_batches: int = 6
+    benchmark_validation_batches: int = 6,
+    initial_weights_path: Optional[Path] = None
 ) -> None:
     experiment = _load_experiment(config_path, device, dataroot, batch_size)
+    if checkpoint_path is not None and initial_weights_path is not None:
+        raise ValueError("Weight initialization and checkpoint resume are mutually exclusive.")
     if checkpoint_path is not None and profile_only:
-        raise ValueError("Profiling uses fresh weights; --resume requires --train.")
+        raise ValueError("Profiling requires fresh optimization state; --resume requires --train.")
 
     requested = experiment.device
     if requested == 'auto':
@@ -128,10 +133,12 @@ def main(
         dataset_options = asdict(experiment.data)
         train_dataset = FlowPureDataset(split='train', **dataset_options)
         val_dataset = FlowPureDataset(split='development', **dataset_options)
-        model = FlowVelocityUNet(**asdict(experiment.model))
+        model = build_flow_velocity_model(experiment.model)
         trainer = FlowPureTrainer(model, train_dataset, val_dataset, train_config, device=selected)
         if checkpoint_path is not None:
             trainer.load_checkpoint(str(checkpoint_path))
+        elif initial_weights_path is not None:
+            trainer.initialize_weights(initial_weights_path)
 
         trainer.write_run_metadata()
         trainer._on_rank_zero(lambda: _save_snapshot(trainer, experiment, profile_only))
@@ -170,7 +177,22 @@ def main(
             trainer._on_rank_zero(save_report)
             return
 
+        if initial_weights_path is not None:
+            initial_metrics = trainer.evaluate()
+            initial_report = {'validation': initial_metrics, 'time_bins': trainer.validation_bins}
+            trainer._on_rank_zero(lambda: (Path(trainer.log_dir) / trainer.run_name / 'initial_validation.json').write_text(
+                json.dumps(initial_report, indent=2) + '\n',
+                encoding='utf-8'
+            ))
+            if rank == 0:
+                print(f"Initial fixed-noise development CFM: {initial_metrics['loss']:.8f}", flush=True)
+
         trainer.train()
+        if trainer._limit_reached() or trainer._epoch >= trainer.num_epochs:
+            final_weights = trainer.export_final()
+            if rank == 0:
+                print(f"Final validated weights: {final_weights}", flush=True)
+
         if rank == 0:
             print(f"Stopped at update {trainer.optimizer_step}. Latest checkpoint: {trainer.checkpoint_path}", flush=True)
     finally:
@@ -221,7 +243,8 @@ if __name__ == '__main__':
                     not args.train,
                     args.benchmark_warmup,
                     args.benchmark_updates,
-                    args.benchmark_validation_batches
+                    args.benchmark_validation_batches,
+                    args.init_weights
                 ),
                 nprocs=world_size,
                 join=True
@@ -238,6 +261,7 @@ if __name__ == '__main__':
             profile_only=not args.train,
             benchmark_warmup=args.benchmark_warmup,
             benchmark_updates=args.benchmark_updates,
-            benchmark_validation_batches=args.benchmark_validation_batches
+            benchmark_validation_batches=args.benchmark_validation_batches,
+            initial_weights_path=args.init_weights
         )
 

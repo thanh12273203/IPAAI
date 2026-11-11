@@ -6,6 +6,8 @@ import torch
 import torch.nn.functional as F
 from torch import Generator, Tensor, nn
 
+from ..configs import FlowPureModelConfig
+
 
 def _validate_images(images: Tensor, bounded: bool = False) -> None:
     if images.ndim != 4 or images.shape[1] != 3 or min(images.shape) < 1:
@@ -173,6 +175,275 @@ class FlowVelocityUNet(nn.Module):
             velocity = self.output_projection(F.silu(self.output_norm(features)))
 
         return velocity[:, :, :height, :width]
+
+
+def _ddpm_norm(channels: int) -> nn.GroupNorm:
+    return nn.GroupNorm(math.gcd(channels, min(channels // 4, 32)), channels, eps=1e-6)
+
+
+def _ddpm_conv(inputs: int, outputs: int, kernel: int = 3, gain: float = 1.) -> nn.Conv2d:
+    layer = nn.Conv2d(inputs, outputs, kernel, padding=kernel // 2)
+    nn.init.xavier_uniform_(layer.weight, gain=gain)
+    nn.init.zeros_(layer.bias)
+    return layer
+
+
+class _DDPMResidual(nn.Module):
+    def __init__(
+        self,
+        inputs: int,
+        outputs: int,
+        time_dim: int,
+        dropout: float,
+        resample: str = 'none'
+    ) -> None:
+        super().__init__()
+        self.resample = resample
+        self.norm1 = _ddpm_norm(inputs)
+        self.conv1 = _ddpm_conv(inputs, outputs)
+        self.time_projection = nn.Linear(time_dim, outputs)
+        nn.init.xavier_uniform_(self.time_projection.weight)
+        nn.init.zeros_(self.time_projection.bias)
+        self.norm2 = _ddpm_norm(outputs)
+        self.dropout = nn.Dropout(dropout)
+        self.conv2 = _ddpm_conv(outputs, outputs, gain=1e-5)
+        self.skip = _ddpm_conv(inputs, outputs, 1) if inputs != outputs or resample != 'none' else nn.Identity()
+
+    def forward(self, features: Tensor, embedding: Tensor) -> Tensor:
+        hidden = F.silu(self.norm1(features))
+        if self.resample == 'down':
+            hidden = F.avg_pool2d(hidden, 2)
+            features = F.avg_pool2d(features, 2)
+        elif self.resample == 'up':
+            hidden = F.interpolate(hidden, scale_factor=2, mode='nearest')
+            features = F.interpolate(features, scale_factor=2, mode='nearest')
+
+        hidden = self.conv1(hidden) + self.time_projection(F.silu(embedding))[:, :, None, None]
+        hidden = self.conv2(self.dropout(F.silu(self.norm2(hidden))))
+        return (self.skip(features) + hidden) / math.sqrt(2)
+
+
+class _DDPMAttention(nn.Module):
+    def __init__(self, channels: int, chunk_size: int) -> None:
+        super().__init__()
+        self.chunk_size = chunk_size
+        self.norm = _ddpm_norm(channels)
+        self.qkv = _ddpm_conv(channels, channels * 3, 1)
+        self.output = _ddpm_conv(channels, channels, 1, gain=1e-5)
+
+    def forward(self, features: Tensor) -> Tensor:
+        batch, channels, height, width = features.shape
+        if height * width > 4096:
+            raise ValueError("DDPM++ attention exceeds 4096 tokens; use coarser attention levels or more scales.")
+
+        query, key, value = self.qkv(self.norm(features)).flatten(2).chunk(3, dim=1)
+        outputs = []
+        for part in query.transpose(1, 2).split(self.chunk_size, dim=1):
+            weights = torch.softmax(torch.bmm(part, key) / math.sqrt(channels), dim=-1)
+            outputs.append(torch.bmm(weights, value.transpose(1, 2)))
+
+        attended = torch.cat(outputs, dim=1).transpose(1, 2).reshape(batch, channels, height, width)
+        return (features + self.output(attended)) / math.sqrt(2)
+
+
+class DDPMPlusPlus(nn.Module):
+    """
+    Predict FlowPure velocity with a DDPM++ architecture adapted to AV images.
+
+    Parameters
+    ----------
+    width : int
+        Base channel count, a positive multiple of eight.
+    channel_multipliers : Tuple[int, ...]
+        Width at each encoder/decoder scale relative to `width`.
+    blocks_per_scale : int
+        Encoder residual blocks per scale; the decoder has one extra per scale.
+    attention_levels : Tuple[int, ...]
+        Scales with spatial attention, zero-based from full resolution.
+        The bottleneck always has attention. Default level 4 is stride 16.
+    attention_chunk_size : int
+        Queries per exact single-head attention chunk, attending to every key.
+    dropout : float
+        Training-only dropout in residual branches.
+
+    Notes
+    -----
+    Repository-owned implementation of DDPM++'s BigGAN residual resampling,
+    dense encoder/decoder skip stack, GroupNorm, SiLU, positional time embedding,
+    spatial attention, near-zero residual projections and sqrt(2) skip scaling.
+    Architecture reference: Song et al., Score-Based Generative Modeling through
+    Stochastic Differential Equations, https://arxiv.org/abs/2011.13456, and
+    https://github.com/yang-song/score_sde_pytorch/tree/main/models.
+    FlowPure uses this architecture with velocity matching, not a DDPM noise
+    schedule: https://arxiv.org/abs/2505.13280.
+
+    The default five-scale width-96/two-block layout and coarse-only attention
+    are resource adaptations, not the upstream CIFAR model or compatible weights.
+    FIR filtering and progressive input/output pyramids are disabled, as in the
+    reference DDPM++ preset. Attention is limited to 4096 spatial tokens per map;
+    chunking bounds each temporary matrix, not total backward activation storage.
+    Padding preserves input pixels (`450x800` becomes `464x800`); the result is
+    cropped back. FP32 execution, RGB conventions and the velocity target match
+    `FlowVelocityUNet`. There is no camera identity or temporal state in this model.
+    """
+
+    def __init__(
+        self,
+        width: int = 96,
+        channel_multipliers: Tuple[int, ...] = (1, 2, 2, 4, 4),
+        blocks_per_scale: int = 2,
+        attention_levels: Tuple[int, ...] = (4,),
+        attention_chunk_size: int = 256,
+        dropout: float = 0.1
+    ) -> None:
+        super().__init__()
+        config = FlowPureModelConfig(
+            width=width,
+            channel_multipliers=channel_multipliers,
+            blocks_per_scale=blocks_per_scale,
+            architecture='ddpmpp',
+            attention_levels=attention_levels,
+            attention_chunk_size=attention_chunk_size,
+            dropout=dropout
+        )
+        channels = [width * multiplier for multiplier in config.channel_multipliers]
+        self.padding_multiple = 2 ** (len(channels) - 1)
+        self.register_buffer(
+            'time_frequencies',
+            torch.exp(-math.log(10000) * torch.arange(width // 2, dtype=torch.float32) / (width // 2 - 1))
+        )
+        self.time_mlp = nn.Sequential(nn.Linear(width, width * 4), nn.SiLU(), nn.Linear(width * 4, width * 4))
+        for layer in self.time_mlp:
+            if isinstance(layer, nn.Linear):
+                nn.init.xavier_uniform_(layer.weight)
+                nn.init.zeros_(layer.bias)
+
+        self.input_projection = _ddpm_conv(3, width)
+        self.encoder = nn.ModuleList()
+        self.downsample = nn.ModuleList()
+        current = width
+        skip_channels = [width]
+        for level, channel in enumerate(channels):
+            blocks = nn.ModuleList()
+            for _ in range(blocks_per_scale):
+                blocks.append(nn.ModuleList([
+                    _DDPMResidual(current, channel, width * 4, dropout),
+                    _DDPMAttention(channel, attention_chunk_size) if level in attention_levels else nn.Identity()
+                ]))
+                current = channel
+                skip_channels.append(current)
+
+            self.encoder.append(blocks)
+            if level < len(channels) - 1:
+                self.downsample.append(_DDPMResidual(current, current, width * 4, dropout, resample='down'))
+                skip_channels.append(current)
+
+        self.middle1 = _DDPMResidual(current, current, width * 4, dropout)
+        self.middle_attention = _DDPMAttention(current, attention_chunk_size)
+        self.middle2 = _DDPMResidual(current, current, width * 4, dropout)
+        self.decoder = nn.ModuleList()
+        self.decoder_attention = nn.ModuleList()
+        self.upsample = nn.ModuleList()
+        for level in reversed(range(len(channels))):
+            blocks = nn.ModuleList()
+            for _ in range(blocks_per_scale + 1):
+                blocks.append(_DDPMResidual(current + skip_channels.pop(), channels[level], width * 4, dropout))
+                current = channels[level]
+
+            self.decoder.append(blocks)
+            self.decoder_attention.append(
+                _DDPMAttention(current, attention_chunk_size) if level in attention_levels else nn.Identity()
+            )
+            if level > 0:
+                self.upsample.append(_DDPMResidual(current, current, width * 4, dropout, resample='up'))
+
+        self.output_norm = _ddpm_norm(current)
+        self.output_projection = _ddpm_conv(current, 3, gain=1e-5)
+
+    def forward(self, time: Union[float, Tensor], images: Tensor) -> Tensor:
+        """
+        Predict differentiable FP32 velocity with the input's original dimensions.
+
+        Parameters
+        ----------
+        time : float or Tensor
+            Flow time in `[0, 1]`, scalar or `[B]`.
+        images : Tensor
+            Unbounded FP32 RGB states `[B, 3, H, W]`.
+
+        Returns
+        -------
+        Tensor
+            Unbounded velocity `[B, 3, H, W]`, with input gradients preserved.
+        """
+        _validate_images(images)
+        if self.input_projection.weight.dtype != torch.float32:
+            raise ValueError("The velocity network must retain FP32 weights.")
+
+        time = _time_batch(time, images)
+        height, width = images.shape[-2:]
+        with torch.autocast(device_type=images.device.type, enabled=False):
+            angles = 1000 * time[:, None] * self.time_frequencies[None]
+            embedding = self.time_mlp(torch.cat((angles.sin(), angles.cos()), dim=1))
+            padded = F.pad(
+                images,
+                (0, -width % self.padding_multiple, 0, -height % self.padding_multiple),
+                mode='replicate'
+            )
+            hidden = self.input_projection(padded)
+            skips = [hidden]
+            for level, blocks in enumerate(self.encoder):
+                for residual, attention in blocks:
+                    hidden = attention(residual(hidden, embedding))
+                    skips.append(hidden)
+
+                if level < len(self.downsample):
+                    hidden = self.downsample[level](hidden, embedding)
+                    skips.append(hidden)
+
+            hidden = self.middle2(self.middle_attention(self.middle1(hidden, embedding)), embedding)
+            for level, (blocks, attention) in enumerate(zip(self.decoder, self.decoder_attention)):
+                for residual in blocks:
+                    hidden = residual(torch.cat((hidden, skips.pop()), dim=1), embedding)
+
+                hidden = attention(hidden)
+                if level < len(self.upsample):
+                    hidden = self.upsample[level](hidden, embedding)
+
+            velocity = self.output_projection(F.silu(self.output_norm(hidden)))
+
+        return velocity[:, :, :height, :width]
+
+
+def build_flow_velocity_model(config: FlowPureModelConfig) -> Union[DDPMPlusPlus, FlowVelocityUNet]:
+    """
+    Build the selected velocity backbone without changing historical compact weights.
+
+    Parameters
+    ----------
+    config : FlowPureModelConfig
+        Explicit architecture and capacity settings.
+
+    Returns
+    -------
+    DDPMPlusPlus or FlowVelocityUNet
+        Fresh FP32 velocity network; no pretrained weights are loaded.
+    """
+    config.__post_init__()
+    common = {
+        'width': config.width,
+        'channel_multipliers': config.channel_multipliers,
+        'blocks_per_scale': config.blocks_per_scale
+    }
+    if config.architecture == 'compact':
+        return FlowVelocityUNet(**common)
+
+    return DDPMPlusPlus(
+        **common,
+        attention_levels=config.attention_levels,
+        attention_chunk_size=config.attention_chunk_size,
+        dropout=config.dropout
+    )
 
 
 @dataclass(frozen=True)
