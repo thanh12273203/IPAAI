@@ -65,9 +65,38 @@ fine-tunes' optimizer checkpoints; their final weights still support inference,
 but equivalent optimizer resume is no longer available for those trials.
 Do not automatically extend them. The interrupted four-epoch DDPM++ run was
 discarded at the user's request, including its update-500 checkpoint and metadata.
-The next DDPM++ training must start fresh; full-corpus evaluation stays on hold.
+Fresh DDPM++ training completed four epochs / 10,552 updates; epoch 4 is best.
+Paired DDPM++ development evaluation is complete: mean clean cost is 6.58%,
+above the 5% gate. Keep the uniformly fine-tuned compact U-Net as the working
+baseline; preserve DDPM++ evidence without extending its training. The user
+approved fresh compact training with cosine decay; full evaluation stays on hold.
 
-## Next Actions — DDPM++ Capacity and Training Readiness
+## Next Actions — Compact U-Net with Cosine Decay
+
+1. [x] Prepare `configs/sanitization/flowpure_cosine.yaml`: fresh initialization,
+   ten epochs / 26,380 updates, Adam 2e-4 with cosine decay to 5e-5 over optimizer
+   updates, zero weight decay and no optimizer reset or warmup. Retain width 64,
+   `[1,2,2,4]`, two blocks/scale, 450x800 RGB, Gaussian sigma_max 0.3, uniform
+   time, velocity MSE, seed 42 / validation seed 43, FP32 and TF32 off.
+2. [ ] Launch on two available GPUs: physical batch 4 per GPU, accumulation 8,
+   effective batch 64. All four GPUs were occupied at the launch check. A waiter
+   is active in tmux `flowpure-cosine`, queued 2026-11-14 02:40 UTC. It checks
+   every 30 seconds for two idle GPUs (no compute processes, under 1 GiB used,
+   at least 50 GiB free), starts once, and expires after 24 hours if unavailable.
+   Source/config/scene-manifest hashes are checked before launch; changed inputs
+   stop the waiter. No existing jobs are stopped. Launch status and console:
+   `logs/sanitization/flowpure/cosine/cosine-train-20261114-024025-launch.json`
+   and sibling `cosine-train-20261114-024025.console.log`.
+   Training has not yet started. Expected duration is about 34–36 h after launch,
+   from the original compact run, subject to contention. Log under
+   `logs/sanitization/flowpure/cosine/`; outputs under
+   `outputs/sanitization/flowpure/cosine/`. Preserve existing trained weights.
+3. [ ] Evaluate the best fixed-noise CFM checkpoint on the same 81-frame continuous
+   fixture, with inference sigma 0.05, ten Euler intervals, camera batch 4 and
+   seeds 42/43/44. Compare against original and uniformly fine-tuned compact
+   weights. The 5% mean clean-cost gate is unchanged; improvement is unverified.
+
+## DDPM++ Study and Remaining Evaluation Gates
 
 1. [x] **Implement an explicit DDPM++ velocity model.** The new `DDPMPlusPlus` in
    `src/models/flowpure.py` uses BigGAN residual down/up-sampling, dense skip
@@ -101,7 +130,7 @@ The next DDPM++ training must start fresh; full-corpus evaluation stays on hold.
    Report: `outputs/sanitization/flowpure/ddpmpp/bevformer_integration.json`.
    Profiling emitted nonfatal PyTorch DDP efficiency warnings (unused-parameter
    scanning and a 1x1-convolution gradient layout); measured cost includes them.
-3. [ ] **Start fresh and complete the four-epoch training after committing.** Keep Gaussian
+3. [x] **Complete the fresh four-epoch training.** Keep Gaussian
    sigma_max 0.3, uniform time, velocity MSE and Adam 2e-4 with zero weight decay.
    The requested full horizon is four epochs / 10,552 updates to limit training
    cost (about 1.5 times the compact U-Net's measured 33.9 h). No EMA, feature loss,
@@ -114,18 +143,44 @@ The next DDPM++ training must start fresh; full-corpus evaluation stays on hold.
    Its checkpoint, metadata and launcher records were deleted at the user's
    request; equivalent resume is no longer available. The host rebooted after
    launch, but the exact interruption cause/time is not established.
-   Commit the reviewed changes before launching a fresh run with the same YAML.
-   Expected full duration is about 51.3 h, subject to I/O and cluster contention.
-   Save new metadata and weights under `logs/sanitization/flowpure/ddpmpp/DDPMPlusPlus/`
-   with a new run identifier. Log every 25 updates, checkpoint every 100 updates,
-   and validate/select best weights each epoch. Training has not been restarted;
-   no post-training detector evaluation is queued.
-4. [ ] **Evaluate trained DDPM++ on the paired development fixture.** Use all six
+   Fresh training launched 2026-11-11 17:31 UTC from commit `096e11a` with the
+   same YAML, no weight initialization/resume and no hyperparameter overrides.
+   Tmux: `flowpure-ddpmpp`; physical GPUs 2/3. Expected full duration is about
+   51.3 h, subject to I/O and cluster contention. Launch record:
+   `logs/sanitization/flowpure/ddpmpp/ddpmpp-train-20261111-173121-launch.json`.
+   New metadata and weights are under `logs/sanitization/flowpure/ddpmpp/DDPMPlusPlus/`.
+   Run identifier: `pid699241_20261111-113205`; saved settings match the YAML
+   resolved for two GPUs. Completed 2026-11-13 21:41 UTC in 52.17 h. Epoch 4
+   is best: train CFM 0.00354221, development CFM 0.00323564. The final report is
+   `<run>/final.json`; `best/<run>.pt` and `final/<run>.pt` contain identical,
+   finite weights, and the final SHA256 matches the report. Latest resumable
+   state remains at `checkpoints/<run>.pt`. Both workers exited and released
+   GPUs 2/3. The paired development evaluation below was launched separately.
+4. [x] **Evaluate trained DDPM++ on the paired development fixture.** Use all six
    cameras, sigma 0.05, ten Euler intervals, seeds 42/43/44 and each arm's own
    continuous purified history. Compare against the original and uniformly
    fine-tuned compact models. Keep the 5% mean clean-cost gate (clean mAP at least
    0.323698 on the 81-frame fixture); report all seeds and recovery, not only CFM.
    Neither a larger model nor Gaussian reconstruction establishes robustness.
+   Started 2026-11-14 00:09 UTC in tmux `flowpure-ddpmpp-eval`: seeds 42/43
+   on GPUs 2/3, then seed 44 on the first available worker. Prefix:
+   `ddpmpp-development-20261114-000900` under both
+   `logs/sanitization/flowpure/ddpmpp/` and `outputs/sanitization/flowpure/ddpmpp/`.
+   The launch JSON records exact commands; each seed retains its status JSON.
+   Use epoch-4 best weights from run `pid699241_20261111-113205`; seed 42 also
+   saves clean/PGD six-camera comparison videos. All three seeds completed 81
+   frames and passed exact saved-reference checks, taking 28–29 minutes each.
+   Reports: `-summary.json` and `-comparison.json`/CSV. Mean purified-clean/PGD
+   mAP is 0.318306 / 0.296908, clean cost 6.58%, lost-mAP recovery 74.23%.
+   All three seeds fail the clean-cost gate. This is similar to original compact
+   clean preservation and below the uniformly fine-tuned compact result.
+   Purification takes 9.39 s/keyframe versus about 3.15 s for original compact.
+   The comparison export initially rejected camera batches of two versus four;
+   this reporting-only check was corrected with the difference recorded explicitly.
+   Inference was not rerun or altered; batch-size numerical equivalence was not
+   measured on these trained weights. Source reports and scientific identity
+   checks remain intact. No broader/full run is queued. The approved follow-up
+   is the compact cosine training above.
 5. [ ] **Confirm on broader development data, then freeze settings.** The existing
    continuous pilot covers only two of 30 development scenes; additional matched
    clean/PGD coverage must be generated and its cost reviewed. Keep the 120
@@ -200,6 +255,12 @@ results remain separately labeled; they do not replace the corrected corpora.
 
 ### FlowPure training and development
 
+- Requested CAM_FRONT PGD-versus-purified videos for scenes 0012/0013 are in
+  `outputs/sanitization/flowpure/finetune_control/pgd-full-gradient-scenes-0012-0013-uniform-seed42/`.
+  Each has 40 frames plus prediction/provenance JSON. They retain the original
+  videos' best detector weights and isolated clean history, using uniform
+  fine-tuned FlowPure at sigma 0.05. Held-out qualitative inspection only;
+  these scenes must not guide purifier selection. Original videos are unchanged.
 - Training code/configuration is in main. **Keep `.worktrees/flowpure-step1`**:
   it still holds training artifacts. Run `pid161780_20261105-151516` completed
   ten epochs / 26,380 updates in 33.9 h, using Adam 2e-4, global batch 64 and
@@ -232,7 +293,8 @@ results remain separately labeled; they do not replace the corrected corpora.
 - **Not scheduled:** burst PGD, extra temporal/camera/native-resolution sweeps,
   joint sequence attacks, broad noise/architecture searches, library migration
   to `flow_matching`, and unbounded architecture searches or detector-aware retraining.
-  The explicitly authorized DDPM++ build is the sole current architecture follow-up.
+  DDPM++ development is complete and further training is not scheduled. The
+  approved compact cosine run changes optimization while retaining its architecture.
   Existing supported protocols/configs stay available; this is plan retirement,
   not authorization to delete compatible code or retained corpora. Reopening one
   of these studies requires a new explicit decision after the bounded diagnostics.
