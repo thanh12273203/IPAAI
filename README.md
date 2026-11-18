@@ -237,13 +237,16 @@ is adapted from
 [Xie et al., On the Adversarial Robustness of Camera-based 3D Object Detection](https://arxiv.org/pdf/2301.10766).
 
 The current sanitizer baseline uses **classification PGD only**. The completed
-`pgd-full-gradient-evaluation-20261024` corpus contains 4,814 frames from the 120
+`pgd-continuous-evaluation-20261103-213437` corpus contains 4,814 frames from the 120
 evaluation scenes, with independent replay verification. Its frozen settings are
 CAM_FRONT, epsilon 5/255, step 0.5/255, 80 updates, one random start, seed 42,
-FP32 and isolated clean history. Use `configs/adversarial/pgd_full_evaluation.yaml`
+FP32, full current-frame gradients and continuous adversarial history with zero
+clean warmup. Use `configs/adversarial/pgd_continuous_evaluation.yaml`
 and the matching data/output run directories as the primary references.
 There is no need to regenerate attacks or retrain the detector to start sanitizer
 integration. See [TASKS.md](TASKS.md) for current implementation steps.
+Isolated corpora and their reports remain historical diagnostics; active
+sanitizer evaluation uses continuous PGD only.
 
 ### Freeze the baseline
 
@@ -297,18 +300,19 @@ subcommand to verify an existing corpus, `report-phases` for attack/recovery
 metrics, and `report-repeats` for paired sweep variability. Each subcommand has
 its own `--help`; corpus/replay/phase commands require `--config-path`.
 
-For development confirmation, frozen setting selection, evaluation generation,
-and independent replay verification:
+The active plan reuses the verified continuous corpora. When new development
+coverage is explicitly needed, generate complete scenes and independently replay
+each worker shard using the frozen continuous settings:
 
 ```bash
-python -m scripts.generate_adversarial workflow \
-  --config-path configs/adversarial/pgd_sweep_development.yaml \
-  --device cuda:0 --run-name pgd-evaluation
+python -m scripts.generate_adversarial parallel-corpus \
+  --config-path configs/adversarial/pgd_continuous_development_confirmation.yaml \
+  --devices cuda:0 cuda:1 --run-name pgd-continuous-development-new
 ```
 
 Repeat with the same run name and `--resume` after interruption. Completed
-sweep trials are verified before reuse; corpus generation resumes at scene
-boundaries. Frozen configs are written under `configs/adversarial/frozen/`.
+scenes are verified before reuse; generation resumes at scene boundaries.
+Preserve the recorded source, configuration and worker schedule for resume.
 The matching workflow log contains `status.json` for progress inspection.
 Seeds alone do not guarantee bitwise-identical regenerated CUDA attacks;
 retain saved perturbations and replay verification for paired comparisons.
@@ -319,8 +323,8 @@ Verify the identity observation processor on a chronological prefix of saved PGD
 
 ```bash
 python -m scripts.evaluate_robustness \
-  --config-path configs/adversarial/pgd_full_evaluation.yaml \
-  --corpus-name pgd-full-gradient-evaluation-20261024 \
+  --config-path configs/adversarial/pgd_continuous_evaluation.yaml \
+  --corpus-name pgd-continuous-evaluation-20261103-213437 \
   --run-name identity-check --device cuda:1 --max-samples 2
 ```
 
@@ -339,12 +343,14 @@ inference-available inputs, tuning on development scenes. Compare clean,
 attacked, sanitized-attacked and sanitized-clean observations on identical
 samples with the frozen attack-generation checkpoint.
 
-Start with the corpus's isolated clean-history protocol. It does not measure
-continuous memory contamination. If that question becomes necessary, verify the
-existing burst/continuous classification-PGD paths on development scenes and
-define a separate evaluation with independent arm histories. Merely replaying
-isolated perturbations through attacked history is not equivalent to optimizing
-causal temporal attacks.
+Use continuous chronological inference. Each clean, attacked, sanitized-clean
+and sanitized-attacked arm owns its temporal memory and commits its own processed
+observation, resetting at scene boundaries and sample-chain gaps. PGD holds the
+preceding adversarial state fixed during current-frame optimization, then commits
+the selected frame; it does not differentiate through earlier frames or access
+future ones. Replaying isolated perturbations through attacked history is not
+equivalent to generating causal continuous attacks. Historical isolated videos
+and reports retain their original protocol labels.
 Saved bare-detector attacks measure non-adaptive recovery; adaptive robustness
 requires attacks against the full sanitizer-plus-detector pipeline.
 

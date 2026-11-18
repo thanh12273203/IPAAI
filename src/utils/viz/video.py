@@ -17,6 +17,15 @@ from ..geometry import box_corners, project_box_edges
 from ...configs import DataConfig
 from ...contracts import BEVBatch, DetectionData
 
+CAMERA_DISPLAY_ORDER = (
+    'CAM_FRONT_LEFT',
+    'CAM_FRONT',
+    'CAM_FRONT_RIGHT',
+    'CAM_BACK_LEFT',
+    'CAM_BACK',
+    'CAM_BACK_RIGHT'
+)
+
 
 def _comparison_frame(
     batch: BEVBatch,
@@ -36,7 +45,6 @@ def _comparison_frame(
     height += height % 2
     canvas = np.full((height, 1920, 3), 24, dtype=np.uint8)
     cv2.putText(canvas, caption, (12, 26), cv2.FONT_HERSHEY_SIMPLEX, 0.65, (240, 240, 240), 1, cv2.LINE_AA)
-    order = (5, 0, 1, 4, 3, 2)
     target = batch['targets'][0]
     titles = ("GROUND TRUTH | solid boxes", f"PREDICTIONS | dashed boxes | score >= {score_threshold:g}")
     for side, boxes in enumerate((target, prediction)):
@@ -62,7 +70,8 @@ def _comparison_frame(
             thickness=1,
             lineType=cv2.LINE_AA
         )
-        for position, camera in enumerate(order):
+        for position, camera_name in enumerate(CAMERA_DISPLAY_ORDER):
+            camera = CAMERA_CHANNELS.index(camera_name)
             x = side * 960 + position % 3 * tile_width
             y = 100 + position // 3 * row_height
             tile = cv2.resize(images[camera, :, :, ::-1], (tile_width, tile_height)).copy()

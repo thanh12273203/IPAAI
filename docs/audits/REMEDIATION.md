@@ -57,13 +57,22 @@ Its weights, preprocessing, matching, label filtering and temporal contract stay
 fixed. Full gradients retain current-frame decoder reference derivatives only;
 clean forward values are unchanged and historical BEV remains detached.
 
-The primary corpus is `pgd-full-gradient-evaluation-20261024`: CAM_FRONT
+The isolated corpus retained for audit history is `pgd-full-gradient-evaluation-20261024`: CAM_FRONT
 classification, epsilon 5/255, step 0.5/255, 80 iterations, one random start,
 seed 42, FP32, isolated clean history. Generation and independent replay completed
 for all 120 evaluation scenes / 4,814 frames. Final diagnostic mAP is 0.283382
 clean, 0.281008 random noise and 0.083919 PGD. The historical detached corpus
 reports 0.080531 PGD. Correct derivatives do not guarantee a lower mAP at a
 fixed optimization budget; neither result establishes convergence.
+
+The active evaluation plan now uses continuous PGD only, with
+`pgd-continuous-evaluation-20261103-213437` as the primary sanitizer corpus.
+Its generation/replay is complete; each comparison arm carries its own history.
+This protocol decision does not change the audit evidence below, detector
+weights, saved isolated artifacts, or gradient fixes. Isolated evaluation is
+unscheduled; existing isolated results remain diagnostics with their original
+provenance. Continuous bare-detector attacks still do not establish adaptive
+robustness of the defended pipeline.
 
 Authoritative `metrics.json` and `replay_verification.json` are under
 `outputs/adversarial/bevformer_r50_epoch16/pgd-full-gradient-evaluation-20261024/`.

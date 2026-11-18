@@ -1032,11 +1032,16 @@ documented adaptation, not an exact reproduction of the reference experiments.
 
 ### Active scope — classification PGD and sanitization
 
-Use the completed `pgd-full-gradient-evaluation-20261024` classification corpus
-as the primary adversarial dataset for sanitization. Preserve its frozen epoch-16
+Use the completed `pgd-continuous-evaluation-20261103-213437` classification
+corpus as the primary adversarial dataset for sanitization. Preserve its frozen epoch-16
 detector, 120 evaluation scenes / 4,814 frames, CAM_FRONT support, epsilon 5/255,
 step 0.5/255, 80 updates, one random start, seed 42, FP32, full current-frame
-decoder gradients and isolated clean history. Its replay verification is complete.
+decoder gradients and continuous adversarial history with zero clean warmup.
+Its replay verification is complete. Active development, full evaluation and
+adaptive evaluation use continuous chronological inference with independent
+processed history for each comparison arm. Isolated corpora, reports and code
+remain historical diagnostics; do not schedule isolated evaluations in the
+active plan or silently relabel their results as continuous.
 
 Patch and localization attack implementations and dedicated artifacts are removed.
 Classification PGD remains supported, including its shared temporal protocols.
@@ -1044,11 +1049,11 @@ Preserve saved PGD schemas and mixed historical PGD provenance. Normal detector
 localization metrics are unchanged.
 
 Proceed to Phase 13 identity sanitization and paired evaluation using saved PGD.
-Optional Phase 12 burst/continuous classification PGD can later assess temporal
-memory and recovery; do not launch another corpus merely to begin sanitization.
-The isolated corpus alone does not establish continuous-deployment or adaptive
-defended robustness. Finite-budget PGD is an experimental baseline, not a proof
-of worst-case robustness.
+Continuous corpus generation and replay are complete; reuse those saved attacks.
+Burst/recovery experiments remain optional and unscheduled. This continuous
+digital attack measures causal memory contamination, not physical-world or
+adaptive defended robustness. Finite-budget PGD is an experimental baseline,
+not a proof of worst-case robustness.
 
 ### Frozen baseline and scene partitions
 
@@ -1190,7 +1195,7 @@ Each arm owns independent temporal state. In continuous evaluation, sanitized
 history must come from that arm's processed observations, never borrowed clean
 or adversarial BEV. Replay the same saved attacks for fair sanitizer comparisons.
 
-The initial PGD comparison retains the saved isolated clean-history protocol:
+The historical initial PGD comparison retains its saved isolated clean-history protocol:
 each frame's candidates use the declared fixed clean prehistory. Sanitized
 candidates do not update another arm's memory. Carrying processed history through
 successive attacked frames defines a separate temporal experiment and must not
@@ -1521,13 +1526,15 @@ verified all saved predictions and exact aggregate metric agreement. Authoritati
 reports are `metrics.json` and `replay_verification.json` under
 `outputs/adversarial/bevformer_r50_epoch16/pgd-primary-phase10-20261011-evaluation/`.
 
-The corrected full-gradient primary corpus also completed generation and independent
+The corrected full-gradient isolated corpus also completed generation and independent
 replay on the same 4,814 frames. Prepared-box mAP is 0.283382 clean, 0.281008 random
 noise and 0.083919 PGD. Authoritative reports are `metrics.json` and
 `replay_verification.json` under
 `outputs/adversarial/bevformer_r50_epoch16/pgd-full-gradient-evaluation-20261024/`.
-Use this corpus for the active sanitizer baseline; preserve the historical result
-under its separate gradient-policy label.
+Retain this isolated corpus as a diagnostic with its original gradient-policy
+and temporal labels. Active sanitizer evaluation uses the independently verified
+continuous corpus `pgd-continuous-evaluation-20261103-213437` on the same 4,814
+frames; do not transfer isolated perturbations and call that continuous generation.
 
 ### Phase 11: Retired attack branch
 
@@ -1536,32 +1543,32 @@ artifacts were removed by user request. Classification PGD is the only supported
 attack objective. Preserve classification-PGD compatibility and historical
 provenance; do not schedule this phase or revive its old commands.
 
-### Phase 12: Optional temporal classification PGD — deferred
+### Phase 12: Continuous classification PGD — completed; bursts deferred
 
-This is not a gate before Phase 13.
+Continuous generation and independent replay are complete and supply the active
+Phase 13 evaluation corpus. Burst/recovery experiments remain unscheduled.
 
-1. If temporal-memory claims become necessary, verify the existing burst and
-   continuous classification-PGD paths on development scenes.
+1. Preserve the verified continuous classification-PGD paths and frozen scenes.
 2. Hold preceding BEV fixed during current-frame optimization; commit only the
    selected observation into each arm's own history, with scene/gap resets.
-3. Measure degradation during the attack and recovery afterward. Freeze schedules
-   on development data before generating any separately named evaluation corpus.
+3. For a separately approved burst study, measure degradation during the attack
+   and recovery afterward. Freeze schedules on development data first.
 4. Generate new perturbations against the appropriate attacked history when
    evaluating causal temporal PGD. Replaying isolated perturbations through
    continuous memory is a transferred-input experiment, not equivalent generation.
 
 ### Phase 13: Sanitizer integration and adaptive evaluation
 
-This is the next active phase, using the verified full-gradient classification
-PGD corpus. Additional localization or patch work is not required.
+This is the active phase, using the verified full-gradient continuous classification
+PGD corpus. Additional isolated, localization or patch work is not required.
 
 1. Implement the observation-processing interface and verify identity behavior
    on saved PGD, including identical inputs, predictions, state and metrics.
 2. Integrate the real sanitizer using only inference-available inputs.
 3. Evaluate clean, adversarial, sanitized-adversarial, and sanitized-clean arms
    with independent temporal states and the same saved adversarial inputs.
-4. Measure benign cost and recovery under the declared isolated protocol first;
-   recovery after attack bursts belongs to the optional temporal extension.
+4. Measure benign cost and recovery with each arm's own continuous history;
+   recovery after attack bursts belongs to a separately approved experiment.
 5. Add attacks against the full defended pipeline before claiming adaptive
    white-box robustness.
 
@@ -1927,6 +1934,9 @@ ReturnType
 
 ### Visualization helpers
 
+- Arrange six-camera video panels in two rows: front-left, front, front-right;
+  then back-left, back, back-right. Use the shared `CAMERA_DISPLAY_ORDER`
+  visualization constant; preserve the dataset's camera indexing and calibration.
 - Public visualization functions display the completed figure with `plt.show()`
   by default. Close it afterward and return None so a notebook does not display
   the same figure twice through its final expression.

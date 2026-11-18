@@ -10,7 +10,7 @@ import torch
 
 from src.configs import DataConfig, ModelConfig
 from src.models import ImageEncoder
-from src.utils.data import bevformer_collate_fn
+from src.utils.data import CAMERA_CHANNELS, bevformer_collate_fn
 from src.utils.viz import (
     _bev_camera_frame,
     _comparison_frame,
@@ -174,7 +174,7 @@ def test_video_frame_projects_boxes_on_synchronized_camera_panels(tmp_path: Path
     labels = torch.tensor([0])
     target = {'boxes': boxes, 'labels': labels, 'rotations_ego': torch.eye(3)[None]}
     prediction = {'boxes': boxes.clone(), 'labels': labels.clone(), 'scores': torch.tensor([0.9])}
-    images = torch.full((1, 1, 6, 3, 180, 320), 0.15)
+    images = torch.arange(1, 7).view(1, 1, 6, 1, 1, 1).expand(1, 1, 6, 3, 180, 320).float() / 8
     batch = {
         'images': images,
         'targets': [target],
@@ -183,6 +183,17 @@ def test_video_frame_projects_boxes_on_synchronized_camera_panels(tmp_path: Path
     }
     frame = _comparison_frame(batch, prediction, config, "Synthetic projection check | frame 1/2", 0.3)
     assert frame.shape == (578, 1920, 3)
+    expected_cameras = (
+        'CAM_FRONT_LEFT', 'CAM_FRONT', 'CAM_FRONT_RIGHT',
+        'CAM_BACK_LEFT', 'CAM_BACK', 'CAM_BACK_RIGHT'
+    )
+    for position, camera_name in enumerate(expected_cameras):
+        expected_pixel = int((CAMERA_CHANNELS.index(camera_name) + 1) * 255 / 8)
+        y = 100 + position // 3 * 204
+        for side in (0, 960):
+            x = side + position % 3 * 320 + 10
+            assert np.all(frame[y, x] == expected_pixel)
+
     left, right = frame[100:280, :320], frame[100:280, 960:1280]
     left_colored = np.ptp(left.astype(int), axis=-1) > 30
     right_colored = np.ptp(right.astype(int), axis=-1) > 30

@@ -5,6 +5,11 @@ here; detailed measurements belong in experiment artifacts. Audit dispositions
 remain in [REMEDIATION.md](docs/audits/REMEDIATION.md). Historical reports and
 source snapshots must not be rewritten to match newer code.
 
+Six-camera video layout is standardized through `CAMERA_DISPLAY_ORDER`:
+front-left/front/front-right above back-left/back/back-right. The reference-grid
+demo was reordered and verified across all 40 frames; the other eleven existing
+six-camera videos already match. Dataset indexing and experiment metrics are unchanged.
+
 ## Current Position — Phase 13, Step 3d
 
 The epoch-16 BEVFormer detector is frozen. Full-gradient isolated and continuous
@@ -68,8 +73,14 @@ discarded at the user's request, including its update-500 checkpoint and metadat
 Fresh DDPM++ training completed four epochs / 10,552 updates; epoch 4 is best.
 Paired DDPM++ development evaluation is complete: mean clean cost is 6.58%,
 above the 5% gate. Keep the uniformly fine-tuned compact U-Net as the working
-baseline; preserve DDPM++ evidence without extending its training. The user
-approved fresh compact training with cosine decay; full evaluation stays on hold.
+baseline; preserve DDPM++ evidence without extending its training. Fresh compact
+cosine training and its requested result regeneration are complete. Its mean
+clean cost at sigma 0.05 is 5.83%, slightly better than fine-tuning but still above
+the 5% gate. The approved sigma-0.025 pilot passes with 1.45% clean cost and
+52.48% recovery. Broader development confirmation passed with 3.90% clean
+cost and 55.31% recovery. The user selected continuous-only evaluation;
+three full continuous replicates are now running/queued. Isolated artifacts
+remain historical diagnostics. Retain both compact checkpoints.
 
 ## Next Actions — Compact U-Net with Cosine Decay
 
@@ -78,23 +89,128 @@ approved fresh compact training with cosine decay; full evaluation stays on hold
    updates, zero weight decay and no optimizer reset or warmup. Retain width 64,
    `[1,2,2,4]`, two blocks/scale, 450x800 RGB, Gaussian sigma_max 0.3, uniform
    time, velocity MSE, seed 42 / validation seed 43, FP32 and TF32 off.
-2. [ ] Launch on two available GPUs: physical batch 4 per GPU, accumulation 8,
-   effective batch 64. All four GPUs were occupied at the launch check. A waiter
-   is active in tmux `flowpure-cosine`, queued 2026-11-14 02:40 UTC. It checks
-   every 30 seconds for two idle GPUs (no compute processes, under 1 GiB used,
-   at least 50 GiB free), starts once, and expires after 24 hours if unavailable.
-   Source/config/scene-manifest hashes are checked before launch; changed inputs
-   stop the waiter. No existing jobs are stopped. Launch status and console:
-   `logs/sanitization/flowpure/cosine/cosine-train-20261114-024025-launch.json`
-   and sibling `cosine-train-20261114-024025.console.log`.
-   Training has not yet started. Expected duration is about 34–36 h after launch,
-   from the original compact run, subject to contention. Log under
-   `logs/sanitization/flowpure/cosine/`; outputs under
-   `outputs/sanitization/flowpure/cosine/`. Preserve existing trained weights.
-3. [ ] Evaluate the best fixed-noise CFM checkpoint on the same 81-frame continuous
+2. [x] Launch on two available GPUs: physical batch 4 per GPU, accumulation 8,
+   effective batch 64. The first waiter expired without starting training.
+   Restarted the unchanged approved configuration on idle GPUs 2/3 in tmux
+   `flowpure-cosine` at 2026-11-15 20:55 UTC. All 78 recorded input hashes
+   matched before launch; no duplicate training job or existing compute process
+   occupied those GPUs. Launch status and console:
+   `logs/sanitization/flowpure/cosine/cosine-train-20261115-205541-launch.json`
+   and sibling `cosine-train-20261115-205541.console.log`.
+   Completed 2026-11-17 06:49 UTC with exit code zero after 33.90 h:
+   ten epochs / 26,380 updates. Epoch 10 is best, with train CFM 0.00343153
+   and development CFM 0.00323893. Run `pid704246_20261115-145626` is under
+   `logs/sanitization/flowpure/cosine/FlowVelocityUNet/`; retain its best/final
+   weights, resumable checkpoint and metadata. Outputs belong under
+   `outputs/sanitization/flowpure/cosine/`. CFM alone does not establish better
+   purification than retained baselines.
+3. [x] Evaluate the best fixed-noise CFM checkpoint on the same 81-frame continuous
    fixture, with inference sigma 0.05, ten Euler intervals, camera batch 4 and
    seeds 42/43/44. Compare against original and uniformly fine-tuned compact
-   weights. The 5% mean clean-cost gate is unchanged; improvement is unverified.
+   weights. Completed all three trajectories with exact saved-reference checks.
+   Mean clean/PGD mAP is 0.320854 / 0.299775, clean cost 5.83%, and recovery
+   75.91%; fine-tuned values were 0.320384 / 0.297425, 5.97%, and 74.53%.
+   The numerical gain is small and does not pass the unchanged 5% mean gate.
+   Seeds 42/43/44 have clean costs 3.84% / 6.33% / 7.34%; do not select a seed.
+   Requested regeneration ran on GPUs 2/3. Prefix:
+   `cosine-development-20261117-154331` under the cosine log/output roots.
+   Regenerated the isolated CAM_FRONT videos for scenes 0012/0013 under
+   `pgd-full-gradient-scenes-0012-0013-cosine-seed42`, keeping their original
+   detector weights and clean history. Seed 42 also exports six-camera development
+   videos. All four videos decode completely (40/40/81/81 frames); settings and
+   scene-video frame identities match prior exports. Retain prior results;
+   held-out videos are qualitative inspection only. Reports: `-summary.json`,
+   `-comparison.json`/CSV, `-comparison-per-class.csv`, and
+   `-comparison-verification.json`. The user approved the conditional sequence
+   below; no full/adaptive run starts before development acceptance.
+4. [x] **Lower-noise comparison.** Freeze the cosine epoch-10 checkpoint and
+   evaluate `configs/sanitization/flowpure_cosine_sigma0025.yaml` on the same
+   81-frame continuous fixture, seeds 42/43/44, ten Euler intervals and camera
+   batch four. Only inference sigma changes to 0.025. Compare with the completed
+   sigma-0.05 report; no retraining or attack regeneration for this comparison.
+   Predeclared progression criteria: mean relative clean cost <= 5% and recovery
+   of >= 50% of lost mAP. The recovery floor operationalizes useful recovery;
+   it is not a statistical confidence bound or robustness guarantee. Do not
+   select a favorable seed or change thresholds after seeing results.
+   Completed all three seeds with exact saved-reference checks; mean clean/PGD
+   mAP 0.335785 / 0.259925, clean cost 1.45%, recovery 52.48%. Both gates pass,
+   but recovery drops materially from 75.91% at sigma 0.05. Treat this as a
+   clean-preservation/recovery tradeoff, not dominance or adaptive robustness.
+   Prefix:
+   `cosine-sigma0025-development-20261117-161217` under the cosine log/output
+   roots. The `-comparison.json`/CSV and `-summary.json` retain all seeds.
+   Additional user-requested comparisons at sigma 0.10 and 0.20 launched on
+   2026-11-17 16:46 UTC in separate sessions `flowpure-cosine-sigma010` (GPU 2)
+   and `flowpure-cosine-sigma020` (GPU 3). Each processes seeds 42/43/44
+   sequentially on the same 81-frame fixture, checkpoint, ten Euler intervals
+   and camera batch four. YAMLs: `flowpure_cosine_sigma010.yaml` and
+   `flowpure_cosine_sigma020.yaml` under `configs/sanitization/`.
+   Prefixes: `cosine-sigma010-development-20261117-164649` and
+   `cosine-sigma020-development-20261117-164649` under the cosine log/output
+   roots. Both sessions completed all three seeds, passed saved-reference checks,
+   and exited. They shared GPU capacity with PGD without stopping it. Report:
+   `cosine-inference-sigma-comparison-20261117-164649.json`/CSV including
+   sigmas 0.025/0.05/0.10/0.20, with checkpoint/reference identity checks.
+   Sigma 0.10 costs 15.16% clean mAP with 67.55% recovery; sigma 0.20 costs
+   30.69% with 37.78% recovery. Neither passes the clean-cost gate. Sigma 0.05
+   retains the strongest measured recovery; sigma 0.025 remains the only
+   tested setting passing both progression criteria on this fixture.
+   These diagnostic runs do not alter the active sigma-0.025 confirmation.
+5. [x] **Broader development confirmation, conditional on Step 4.** Confirm the
+   unchanged candidate across the frozen 30 development scenes. Only two scenes
+   currently have continuous PGD, so generate and independently replay a named
+   development corpus using the frozen attack recipe and original partition.
+   Record runtime/storage projections before launch. Evaluate all three seeds
+   and apply the same gates on the exact broader subset. Freeze weights, sigma,
+   solver, seeds and protocol before using held-out evaluation scenes.
+   Projection for 1,205 development frames on two GPUs: about 23 h generation
+   and replay, 6.8 GiB corpus, then 5–6 h paired evaluation. Details and full-run
+   projection: `outputs/sanitization/flowpure/cosine/cosine-sigma0025-sequence-projection.json`.
+   Started 2026-11-17 16:35 UTC on GPUs 2/3 in tmux
+   `flowpure-cosine-confirmation`. Launch/status/commands:
+   `logs/sanitization/flowpure/cosine/cosine-sigma0025-confirmation-20261117-163531-launch.json`.
+   Corpus: `pgd-continuous-development-confirmation-20261117-163531` under
+   `{data,logs,outputs}/adversarial/bevformer_r50_epoch16/`. The new YAML
+   `configs/adversarial/pgd_continuous_development_confirmation.yaml` changes
+   only the existing frozen subset from smoke to development. The launcher
+   generates and independently verifies both shards, then evaluates seeds
+   42/43/44 and stops dependent stages if the same gates fail.
+   Completed generation and exact replay verification for all 1,205 frames.
+   All three purifier evaluations completed and passed saved-reference checks.
+   Mean clean cost 3.90% and lost-mAP recovery 55.31% pass both gates.
+   Decision recorded in `-development-summary-gate.json`; configuration was
+   frozen at 2026-11-18 05:54 UTC before starting held-out evaluation.
+6. [ ] **Full continuous paired evaluation.** Evaluate the retained continuous
+   120-scene / 4,814-frame corpus with three replicates,
+   independent arm memory, reference verification, benign cost and recovery.
+   Preserve missing official NDS components and record runtime/memory.
+   Sigma 0.025 and weights remain frozen from development acceptance; no held-out
+   result will be used to retune settings. On 2026-11-18 the user removed isolated
+   evaluation from the active plan. The previous coordinator and isolated seeds
+   42/43 were stopped; seed 44 was cancelled before starting. Their partial
+   status records are marked cancelled, and artifacts/provenance are retained.
+   New tmux session `flowpure-continuous-eval` started 2026-11-18 14:06 UTC
+   on GPUs 2/3, initially with continuous seeds 42/43 and seed 44 queued. Prefix:
+   `cosine-continuous-evaluation-20261118-140655` under the cosine log/output
+   roots. The launch JSON links to the superseded coordinator and preserves
+   the original frozen selection. The user then requested concurrent execution:
+   seeds 42/43 continue without restarting on GPUs 2/3, and seed 44 now runs on
+   free GPU 1. Supervisor tmux: `flowpure-continuous-parallel`. The old coordinator
+   is suspended to prevent its queued duplicate; the supervisor monitors all
+   three reports, retires the old coordinator after its workers exit, and writes
+   the combined summary. Resource changes are in the launch JSON's
+   `three_gpu_execution` record. Expected remaining time: roughly 11–12 h,
+   subject to measured throughput and contention.
+   Full-corpus metrics remain pending; adaptive implementation has not started.
+7. [ ] **Adaptive PGD/EOT, after non-adaptive acceptance.** Implement and test
+   the currently missing defended attack path through the actual differentiable
+   purifier and detector. Verify fixed-noise image gradients, exact solver/clamp,
+   EOT draws, budget projection, frozen weights and detached preceding memory;
+   run a bounded development sufficiency check before scaling. Never substitute
+   the no-gradient replay adapter or claim adaptive robustness from saved PGD.
+   This implementation remains pending and will use the same continuous
+   deployment protocol. The current launcher stops after non-adaptive evaluation;
+   it does not launch an unverified adaptive path.
 
 ## DDPM++ Study and Remaining Evaluation Gates
 
@@ -181,23 +297,16 @@ approved fresh compact training with cosine decay; full evaluation stays on hold
    measured on these trained weights. Source reports and scientific identity
    checks remain intact. No broader/full run is queued. The approved follow-up
    is the compact cosine training above.
-5. [ ] **Confirm on broader development data, then freeze settings.** The existing
-   continuous pilot covers only two of 30 development scenes; additional matched
-   clean/PGD coverage must be generated and its cost reviewed. Keep the 120
-   evaluation scenes out of sanitizer selection. Full evaluation remains on hold.
-6. [ ] **Evaluate accepted settings on retained full corpora.** Preserve isolated
-   and continuous protocols as separate reports, with independent arm histories,
-   three full-trajectory replicates, per-class/localization metrics, benign cost,
-   recovery, runtime, memory and clipping. Never pool detections across seeds.
-7. [ ] **Step 3e — Adaptive white-box evaluation.** After non-adaptive acceptance,
-   use PGD/EOT through the actual purifier, clamp, normalization and full decoder
-   gradients. Freeze weights; hold preceding BEV fixed during trials and commit
-   only the selected processed observation. Check fixed-noise gradients, fresh-draw
-   attack success and budget/EOT sufficiency. The no-gradient replay adapter is
-   not this path; no silent identity/BPDA or fewer-step substitute is permitted.
+The remaining evaluation gates are tracked in Steps 5–7 above: broader
+development is complete, full continuous evaluation is active, and adaptive
+PGD/EOT remains pending. Do not schedule new DDPM++ or isolated evaluations.
 
 ## Fixed Experimental Contracts
 
+- Active development, full-corpus and adaptive evaluation use continuous PGD
+  with each arm's own chronological processed history. Isolated corpora and
+  reports remain diagnostics; preserve their labels and do not delete them
+  merely because they are no longer part of the active evaluation plan.
 - Keep detector weights, direct-scaling geometry, preprocessing, labels, matching
   and decoding fixed. Detector identity is recorded in
   `logs/adversarial/bevformer_r50_epoch16/frozen/source.json`.

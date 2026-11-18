@@ -34,7 +34,7 @@ from ..utils.data import (
     move_batch_to_device,
     replay_adversarial_observation
 )
-from ..utils.viz import render_adversarial_camera_comparison
+from ..utils.viz import CAMERA_DISPLAY_ORDER, render_adversarial_camera_comparison
 
 
 def _synchronize(device: torch.device) -> None:
@@ -51,7 +51,8 @@ def _comparison_frame(
     base: str
 ) -> np.ndarray:
     tiles = []
-    for index in (5, 0, 1, 4, 3, 2):
+    for camera_name in CAMERA_DISPLAY_ORDER:
+        index = CAMERA_CHANNELS.index(camera_name)
         frame = render_adversarial_camera_comparison(
             images=(original[0, index], processed[0, index]),
             predictions=(predictions[0], predictions[1]),
