@@ -24,10 +24,12 @@ nuScenes devkit rather than wrapping an OpenMMLab detector.
 - White-box classification RGB PGD, saved observation replay, development sweeps,
   and a frozen evaluation workflow.
 
-The active next step is inference-time sanitization using the verified
-full-gradient classification PGD corpus. Patch and localization attack code and
-dedicated artifacts have been removed; saved classification-PGD corpora remain
-unchanged, including their replay compatibility.
+Gaussian FlowPure sanitization and the continuous full-corpus comparison are
+complete. The frozen detector, saved PGD and purifier use independent temporal
+states for paired clean/attacked evaluation. The final report includes reproducible
+statistics for external visualization; see [results and reference plots](#results-and-reference-plots).
+Patch/localization attacks are retired, and adaptive PGD/EOT is outside the
+current scope. Saved classification-PGD corpora retain replay compatibility.
 
 ## Model and configuration
 
@@ -338,10 +340,27 @@ The processor receives only current RGB and calibration copies, without
 labels, attack annotations or clean reference images. This initial interface uses
 neither LiDAR nor previous-state input.
 
-Next, integrate the real sanitizer using only
-inference-available inputs, tuning on development scenes. Compare clean,
-attacked, sanitized-attacked and sanitized-clean observations on identical
-samples with the frozen attack-generation checkpoint.
+The integrated Gaussian FlowPure sanitizer uses only inference-available camera
+images. A shared compact U-Net predicts a flow velocity; Gaussian perturbation
+followed by Euler integration produces the processed RGB. Development settings
+are frozen before evaluating clean, attacked, sanitized-attacked and sanitized-clean
+arms on identical samples with the attack-generation checkpoint.
+
+Run a new full paired evaluation with the retained cosine checkpoint:
+
+```bash
+python -m scripts.evaluate_robustness \
+  --config-path configs/adversarial/pgd_continuous_evaluation.yaml \
+  --corpus-name pgd-continuous-evaluation-20261103-213437 \
+  --flowpure-config configs/sanitization/flowpure_cosine_sigma0025.yaml \
+  --flowpure-checkpoint logs/sanitization/flowpure/cosine/FlowVelocityUNet/best/pid704246_20261115-145626.pt \
+  --replicate-seed 42 --run-name my-continuous-flowpure-evaluation --device cuda:0
+```
+
+Use distinct run names for seeds 42/43/44. Training uses sigma_max 0.3; inference
+sigma changes purifier noise, not the saved PGD perturbation budget. The
+sigma-0.025 preset was development-selected. Additional sigma comparisons are
+reported separately without selecting a new setting on held-out results.
 
 Use continuous chronological inference. Each clean, attacked, sanitized-clean
 and sanitized-attacked arm owns its temporal memory and commits its own processed
@@ -376,6 +395,36 @@ and JSON provenance/predictions are saved. `--max-frames` limits a chronological
 prefix; `--fps` changes playback speed. Existing outputs are never overwritten.
 The default `--mode detection` preserves the original ground-truth/prediction
 and BEV-camera video layouts.
+
+### Results and reference plots
+
+The [final report](outputs/sanitization/flowpure/cosine/final_report/REPORT.md)
+summarizes all four inference sigmas on 120 evaluation scenes / 4,814 frames,
+with three purifier seeds and verified common reference predictions. It includes
+clean cost, lost-mAP recovery, per-class changes and localization errors.
+
+Regenerate statistics and reference figures without running inference:
+
+```bash
+PYTHONPATH=. MPLBACKEND=Agg python -m scripts.report_flowpure \
+  --comparison outputs/sanitization/flowpure/cosine/cosine-continuous-sigma-comparison-20261119-012346.json \
+  --output-dir outputs/sanitization/flowpure/cosine/final_report
+```
+
+The output includes `statistics.json`, `summary.csv`, `replicates.csv`,
+`per_class.csv`, `aggregate_metrics.csv`, 300-DPI PNGs and vector SVGs. These are a handoff for external
+Manim animations: use the numerical exports, units and formulas rather than
+extracting values from screenshots. Seed standard deviations are not confidence
+intervals. Original reports/checkpoints must be available locally; ignored
+artifacts are not downloaded automatically by this command.
+
+Six-camera plots and videos use front-left/front/front-right above
+back-right/back/back-left. Panels move as whole images; pixels are not mirrored
+and camera tensor/calibration order is unchanged. `--layout bev-camera` places
+a square BEV prediction panel to the left, matching the six-camera grid height.
+For a 20-second keyframe clip, pass `--scene scene-0013 --max-frames 40 --fps 2`
+and explicitly select the frozen checkpoint. The completed clean example is
+[scene-0013](outputs/demo/scene-0013-clean-bev-six-camera.mp4).
 
 ## Metrics and limitations
 

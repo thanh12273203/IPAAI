@@ -1037,8 +1037,8 @@ corpus as the primary adversarial dataset for sanitization. Preserve its frozen 
 detector, 120 evaluation scenes / 4,814 frames, CAM_FRONT support, epsilon 5/255,
 step 0.5/255, 80 updates, one random start, seed 42, FP32, full current-frame
 decoder gradients and continuous adversarial history with zero clean warmup.
-Its replay verification is complete. Active development, full evaluation and
-adaptive evaluation use continuous chronological inference with independent
+Its replay verification is complete. Development and full evaluation
+use continuous chronological inference with independent
 processed history for each comparison arm. Isolated corpora, reports and code
 remain historical diagnostics; do not schedule isolated evaluations in the
 active plan or silently relabel their results as continuous.
@@ -1557,7 +1557,7 @@ Phase 13 evaluation corpus. Burst/recovery experiments remain unscheduled.
    evaluating causal temporal PGD. Replaying isolated perturbations through
    continuous memory is a transferred-input experiment, not equivalent generation.
 
-### Phase 13: Sanitizer integration and adaptive evaluation
+### Phase 13: Sanitizer integration and non-adaptive evaluation
 
 This is the active phase, using the verified full-gradient continuous classification
 PGD corpus. Additional isolated, localization or patch work is not required.
@@ -1569,8 +1569,10 @@ PGD corpus. Additional isolated, localization or patch work is not required.
    with independent temporal states and the same saved adversarial inputs.
 4. Measure benign cost and recovery with each arm's own continuous history;
    recovery after attack bursts belongs to a separately approved experiment.
-5. Add attacks against the full defended pipeline before claiming adaptive
-   white-box robustness.
+5. Adaptive PGD/EOT is skipped by user request. Do not implement or schedule
+   attacks against the defended pipeline without a new explicit request. Report
+   saved bare-detector attack recovery only; adaptive white-box robustness
+   remains unestablished.
 
 Native-resolution attacks and joint sequence optimization are separate
 experiments. Do not silently introduce them into the digital, causal threat model.
@@ -1934,8 +1936,8 @@ ReturnType
 
 ### Visualization helpers
 
-- Arrange six-camera video panels in two rows: front-left, front, front-right;
-  then back-left, back, back-right. Use the shared `CAMERA_DISPLAY_ORDER`
+- Arrange six-camera visualization and video panels in two rows: front-left, front, front-right;
+  then back-right, back, back-left. Use the shared `CAMERA_DISPLAY_ORDER`
   visualization constant; preserve the dataset's camera indexing and calibration.
 - Public visualization functions display the completed figure with `plt.show()`
   by default. Close it afterward and return None so a notebook does not display

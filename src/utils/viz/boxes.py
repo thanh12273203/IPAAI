@@ -7,9 +7,10 @@ from matplotlib.figure import Figure
 import torch
 from torch import Tensor
 
+from ._camera import _camera_indices
 from ._figure import _finish_figure
-from ..data.nuscenes_dataset import DETECTION_CLASSES
-from ..geometry.boxes import BOX_EDGES, box_corners, project_box_edges
+from ..data import DETECTION_CLASSES
+from ..geometry import BOX_EDGES, box_corners, project_box_edges
 
 
 def _box_colors(labels: Optional[Tensor], count: int, fallback: str) -> Sequence:
@@ -156,11 +157,13 @@ def plot_camera_boxes(
         layout='constrained'
     )
     figure.get_layout_engine().set(h_pad=0.15, hspace=0.18)
-    for index, axis in enumerate(axes.flat):
+    order = _camera_indices(len(images), camera_names)
+    for position, axis in enumerate(axes.flat):
         axis.axis('off')
-        if index >= len(images):
+        if position >= len(images):
             continue
 
+        index = order[position]
         axis.imshow(images[index].detach().cpu().permute(1, 2, 0))
         for box_segments, box_visible, color in zip(segments[index], visible[index], colors):
             for segment in box_segments[box_visible]:

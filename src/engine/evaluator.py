@@ -22,7 +22,12 @@ from ..utils.data import (
     move_batch_to_device,
     replay_adversarial_observation
 )
-from ..utils.viz import _bev_camera_frame, _comparison_frame, render_adversarial_camera_comparison
+from ..utils.viz import (
+    CAMERA_DISPLAY_ORDER,
+    _bev_camera_frame,
+    _comparison_frame,
+    render_adversarial_camera_comparison
+)
 
 
 @dataclass(frozen=True)
@@ -164,7 +169,7 @@ def export_comparison_video(
         Export only this many frames from the beginning of the chosen scene.
     layout : str
         'comparison' shows camera ground truth beside predictions; 'bev-camera'
-        shows the corresponding BEV comparison beside the same camera predictions.
+        shows a square BEV prediction panel matching the six-camera grid height.
 
     Returns
     -------
@@ -220,7 +225,8 @@ def export_comparison_video(
         'fps': fps,
         'score_threshold': score_threshold,
         'layout': layout,
-        'protocol': "chronological; filtered ground truth; solid GT / dashed predictions",
+        'camera_display_order': list(CAMERA_DISPLAY_ORDER),
+        'protocol': "chronological clean observations; predictions only" if layout == 'bev-camera' else "chronological; filtered ground truth; solid GT / dashed predictions",
         'frames': []
     }
     state = TemporalBEVState()
@@ -240,6 +246,14 @@ def export_comparison_video(
                 render_frame = _bev_camera_frame if layout == 'bev-camera' else _comparison_frame
                 frame = render_frame(batch, prediction, data_config, caption, score_threshold)
                 if writer is None:
+                    metadata['video_size'] = [frame.shape[1], frame.shape[0]]
+                    if layout == 'bev-camera':
+                        side = frame.shape[1] - 960
+                        metadata['panel_geometry'] = {
+                            'bev_xywh': [0, 76, side, side],
+                            'camera_grid_xywh': [side, 76, 960, side]
+                        }
+
                     writer = cv2.VideoWriter(str(output_path), cv2.VideoWriter_fourcc(*'mp4v'), fps, (frame.shape[1], frame.shape[0]))
                     if not writer.isOpened():
                         raise RuntimeError("OpenCV could not open the MP4 encoder.")
@@ -264,6 +278,7 @@ def export_comparison_video(
         if writer is not None:
             writer.release()
 
+    metadata['video_duration_seconds'] = len(metadata['frames']) / fps
     output_path.with_suffix('.json').write_text(json.dumps(metadata, indent=2) + '\n', encoding='utf-8')
     return output_path
 

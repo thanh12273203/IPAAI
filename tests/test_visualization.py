@@ -185,7 +185,7 @@ def test_video_frame_projects_boxes_on_synchronized_camera_panels(tmp_path: Path
     assert frame.shape == (578, 1920, 3)
     expected_cameras = (
         'CAM_FRONT_LEFT', 'CAM_FRONT', 'CAM_FRONT_RIGHT',
-        'CAM_BACK_LEFT', 'CAM_BACK', 'CAM_BACK_RIGHT'
+        'CAM_BACK_RIGHT', 'CAM_BACK', 'CAM_BACK_LEFT'
     )
     for position, camera_name in enumerate(expected_cameras):
         expected_pixel = int((CAMERA_CHANNELS.index(camera_name) + 1) * 255 / 8)
@@ -202,8 +202,9 @@ def test_video_frame_projects_boxes_on_synchronized_camera_panels(tmp_path: Path
     assert torch.equal(images, batch['images'])
     assert cv2.imwrite(str(tmp_path / 'comparison.png'), frame)
     bev_frame = _bev_camera_frame(batch, prediction, config, "Synthetic projection check | frame 1/2", 0.3)
-    assert np.array_equal(bev_frame[:, 960:], frame[:, 960:])
-    assert not np.array_equal(bev_frame[40:508, :960], frame[40:508, :960])
+    assert bev_frame.shape == (578, 1368, 3)
+    assert np.array_equal(bev_frame[76:484, 408:], frame[76:484, 960:])
+    assert np.ptp(bev_frame[76:484, :408]) > 0
     assert cv2.imwrite(str(tmp_path / 'bev-camera.png'), bev_frame)
     before = set(plt.get_fignums())
     figure = plot_bev_camera_predictions(batch, prediction, config, show=False)
@@ -214,3 +215,36 @@ def test_video_frame_projects_boxes_on_synchronized_camera_panels(tmp_path: Path
         plt.close(figure)
 
     assert set(plt.get_fignums()) == before
+
+
+@pytest.mark.parametrize('renderer', ['boxes', 'references'])
+def test_camera_panels_follow_named_order_with_reordered_inputs(renderer: str) -> None:
+    from src.utils.viz import CAMERA_DISPLAY_ORDER, plot_camera_boxes
+
+    names = tuple(reversed(CAMERA_CHANNELS))
+    images = torch.arange(6).view(6, 1, 1, 1).expand(6, 3, 8, 12).float() / 6
+    if renderer == 'boxes':
+        figure = plot_camera_boxes(
+            images,
+            torch.empty(0, 7),
+            torch.eye(4).expand(6, 4, 4),
+            torch.eye(3).expand(6, 3, 3),
+            camera_names=names,
+            show=False
+        )
+    else:
+        figure = plot_camera_reference_points(
+            images,
+            torch.zeros(6, 1, 2),
+            torch.zeros(6, 1, dtype=torch.bool),
+            camera_names=names,
+            show=False
+        )
+
+    try:
+        for axis, name in zip(figure.axes, CAMERA_DISPLAY_ORDER):
+            assert axis.get_title() == name
+            assert np.allclose(axis.images[0].get_array(), names.index(name) / 6)
+
+    finally:
+        plt.close(figure)

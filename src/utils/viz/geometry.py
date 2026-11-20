@@ -8,6 +8,7 @@ from matplotlib.figure import Figure
 import torch
 from torch import Tensor
 
+from ._camera import _camera_indices
 from ._figure import _finish_figure
 
 
@@ -72,11 +73,13 @@ def plot_camera_reference_points(
         layout='constrained'
     )
     figure.get_layout_engine().set(h_pad=0.15, hspace=0.18)
-    for index, axis in enumerate(axes.flat):
-        if index >= cameras:
+    order = _camera_indices(len(images), camera_names)
+    for position, axis in enumerate(axes.flat):
+        if position >= cameras:
             axis.set_visible(False)
             continue
 
+        index = order[position]
         axis.imshow(images[index].detach().cpu().permute(1, 2, 0).numpy())
         points = (pixels[index][valid_mask[index]].detach().float().cpu().numpy())
         axis.scatter(points[:, 0], points[:, 1], s=2, c='lime', alpha=0.5)

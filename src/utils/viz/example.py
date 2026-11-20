@@ -7,11 +7,12 @@ from matplotlib.figure import Figure
 import torch
 from torch import Tensor
 
+from ._camera import _camera_indices
 from ._figure import _finish_figure
 from .boxes import _box_colors, plot_camera_boxes
-from ..data.nuscenes_dataset import CAMERA_CHANNELS
-from ..geometry.boxes import BOX_EDGES, box_corners
-from ...configs.data_config import DataConfig
+from ..data import CAMERA_CHANNELS
+from ..geometry import BOX_EDGES, box_corners
+from ...configs import DataConfig
 from ...contracts import BEVBatch, NuScenesSample
 
 
@@ -25,9 +26,9 @@ def _display_rgb(images: Tensor, config: DataConfig) -> Tensor:
 def _camera_panels(images: Tensor, names: Sequence[str], title: str) -> Figure:
     figure, axes = plt.subplots(2, 3, figsize=(12, 6), squeeze=False, layout='constrained')
     figure.get_layout_engine().set(h_pad=0.15, hspace=0.18)
-    for image, name, axis in zip(images, names, axes.flat):
-        axis.imshow(image.detach().cpu().permute(1, 2, 0))
-        axis.set_title(name, pad=10)
+    for index, axis in zip(_camera_indices(len(images), names), axes.flat):
+        axis.imshow(images[index].detach().cpu().permute(1, 2, 0))
+        axis.set_title(names[index], pad=10)
         axis.axis('off')
 
     figure.suptitle(title, fontsize=10)

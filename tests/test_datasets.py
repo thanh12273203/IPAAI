@@ -1139,6 +1139,11 @@ def test_video_evaluation_cli_uses_checkpoint_and_exports_synchronized_frames(da
     report = json.loads(output.with_suffix('.json').read_text())
     assert report['optimizer_step'] == 42
     assert report['layout'] == layout
+    assert report['video_duration_seconds'] == 1
+    if layout == 'bev-camera':
+        assert report['panel_geometry']['bev_xywh'] == [0, 76, 688, 688]
+        assert report['panel_geometry']['camera_grid_xywh'] == [688, 76, 960, 688]
+
     assert report['model']['bev_shape'] == [4, 4]
     assert report['data']['history_frames'] == 0
     assert [frame['sample_token'] for frame in report['frames']] == ['scene-0-0', 'scene-0-1']
@@ -1149,7 +1154,8 @@ def test_video_evaluation_cli_uses_checkpoint_and_exports_synchronized_frames(da
         assert int(capture.get(cv2.CAP_PROP_FRAME_COUNT)) == 2
         for _ in range(2):
             ok, image = capture.read()
-            assert ok and image.shape[1] == 1920
+            assert ok and image.shape[1] == (1648 if layout == 'bev-camera' else 1920)
+            assert report['video_size'] == [image.shape[1], image.shape[0]]
 
         assert not capture.read()[0]
     finally:

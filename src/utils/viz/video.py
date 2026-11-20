@@ -10,21 +10,13 @@ from matplotlib.figure import Figure
 import torch
 from torch import Tensor
 
+from ._camera import CAMERA_DISPLAY_ORDER
 from ._figure import _finish_figure
-from .boxes import _box_colors, plot_detection_comparison
+from .boxes import _box_colors, plot_bev_boxes
 from ..data import CAMERA_CHANNELS, DETECTION_CLASSES
 from ..geometry import box_corners, project_box_edges
 from ...configs import DataConfig
 from ...contracts import BEVBatch, DetectionData
-
-CAMERA_DISPLAY_ORDER = (
-    'CAM_FRONT_LEFT',
-    'CAM_FRONT',
-    'CAM_FRONT_RIGHT',
-    'CAM_BACK_LEFT',
-    'CAM_BACK',
-    'CAM_BACK_RIGHT'
-)
 
 
 def _comparison_frame(
@@ -110,32 +102,47 @@ def _bev_camera_frame(
     caption: str,
     score_threshold: float
 ) -> np.ndarray:
-    canvas = _comparison_frame(batch, prediction, config, caption, score_threshold)
-    target = batch['targets'][0]
+    comparison = _comparison_frame(batch, prediction, config, caption, score_threshold)
+    tile_height = max(2, round(320 * config.image_size[0] / config.image_size[1]))
+    side = 2 * (tile_height + 24)
+    top = 76
+    canvas = np.full((comparison.shape[0], side + 960, 3), 24, dtype=np.uint8)
+    canvas[:, side:] = comparison[:, 960:]
+    canvas[:40] = 24
+    cv2.putText(canvas, caption, (12, 26), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (240, 240, 240), 1, cv2.LINE_AA)
+    cv2.putText(canvas, "BEV predictions", (12, 65), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (240, 240, 240), 1, cv2.LINE_AA)
     bounds = config.center_range
-    figure = plot_detection_comparison(
-        target['boxes'].detach().cpu(),
+    figure = plot_bev_boxes(
         prediction['boxes'].detach().cpu(),
         bev_range=(bounds[0], bounds[1], bounds[3], bounds[4]),
-        target_labels=target['labels'].detach().cpu(),
-        predicted_labels=prediction['labels'].detach().cpu(),
-        show=False,
-        title="BEV | ground truth: solid | predictions: dashed"
+        labels=prediction['labels'].detach().cpu(),
+        show=False
     )
     try:
-        height = canvas.shape[0] - 110
-        figure.set_size_inches(9.6, height / 100)
+        figure.set_size_inches(side / 100, side / 100)
         figure.set_dpi(100)
         axis = figure.axes[0]
-        axis.scatter([0], [0], color='black', marker='x', s=30)
-        axis.annotate("Ego", (0, 0), xytext=(5, 5), textcoords='offset points', fontsize=8)
-        figure.tight_layout(pad=1.2)
+        axis.set_title("")
+        axis.scatter([0], [0], color='black', marker='^', s=35)
+        axis.set_xticks(np.linspace(bounds[0], bounds[3], 101), minor=True)
+        axis.set_yticks(np.linspace(bounds[1], bounds[4], 101), minor=True)
+        axis.grid(which='minor', alpha=0.12, linewidth=0.3)
+        axis.tick_params(which='minor', length=0)
+        figure.tight_layout(pad=0.6)
         renderer = FigureCanvasAgg(figure)
         renderer.draw()
         rgb = np.asarray(renderer.buffer_rgba())[:, :, :3]
-        canvas[40:40 + height, :960] = cv2.resize(rgb[:, :, ::-1], (960, height))
+        canvas[top:top + side, :side] = rgb[:, :, ::-1]
     finally:
         plt.close(figure)
+
+    canvas[top + side:] = 24
+    colors = _box_colors(torch.arange(len(DETECTION_CLASSES)), len(DETECTION_CLASSES), 'white')
+    for index, (name, color) in enumerate(zip(DETECTION_CLASSES, colors)):
+        x = 12 + index % 5 * ((side + 960) // 5)
+        y = top + side + 30 + index // 5 * 25
+        bgr = tuple(round(channel * 255) for channel in color[:3][::-1])
+        cv2.putText(canvas, name, (x, y), cv2.FONT_HERSHEY_SIMPLEX, 0.45, bgr, 1, cv2.LINE_AA)
 
     return canvas
 

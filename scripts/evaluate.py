@@ -30,7 +30,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument('--max-frames', type=int, help="Limit the segment to its first N keyframes")
     parser.add_argument('--device', default='cpu', help="Inference device, e.g. cpu or cuda:0; CPU leaves training GPUs available")
     parser.add_argument('--cpu-threads', type=int, default=2, help="CPU inference thread limit")
-    parser.add_argument('--layout', choices=('comparison', 'bev-camera'), default='comparison', help="Left panel: camera ground truth or BEV comparison; right panel: six-camera predictions")
+    parser.add_argument('--layout', choices=('comparison', 'bev-camera'), default='comparison', help="Left panel: camera ground truth or square BEV predictions; right panel: six-camera predictions")
     return parser.parse_args()
 
 
