@@ -1,44 +1,179 @@
-# BEVFormer-Lite
+# CS691 Project: BEVFormer-Lite × FlowPure
 
-A repository-owned PyTorch pipeline for temporal, camera-based 3D object detection
-on **nuScenes**, with tools for training, visualization, and adversarial evaluation.
-The baseline is intended to support later inference-time data sanitization research.
+<!-- markdownlint-configure-file
+{
+    "MD013": {
+        "line_length": 80,
+        "tables": false,
+        "code_blocks": false
+    },
+    "MD033": {
+        "allowed_elements": [
+            "a", "br", "details", "div", "img", "p", "strong",
+            "summary", "table", "td", "tr"
+        ]
+    }
+}
+-->
 
-This is a reduced BEVFormer-style implementation, **not an exact reproduction of
-the published BEVFormer architecture or leaderboard results**. The model, attention,
-matching, and training logic live here; infrastructure uses PyTorch, SciPy, and the
-nuScenes devkit rather than wrapping an OpenMMLab detector.
+<div align="center">
 
-[Setup](#setup) · [Data](#prepare-nuscenes) · [Training](#train-and-resume) ·
-[Visualization](#visualize-a-checkpoint) · [Robustness](#adversarial-evaluation) ·
-[Tests](#tests) · [Repository layout](#repository-layout)
+<p><strong>Temporal 3D perception · Continuous adversarial attacks · Image purification</strong></p>
+
+<p>
+  <img alt="Framework: PyTorch" src="https://img.shields.io/badge/PyTorch-EE4C2C?style=flat-square&amp;logo=pytorch&amp;logoColor=white">
+  <img alt="Dataset: nuScenes" src="https://img.shields.io/badge/nuScenes-6_cameras-2563EB?style=flat-square">
+  <img alt="Attack: continuous PGD" src="https://img.shields.io/badge/Attack-Continuous_PGD-7C3AED?style=flat-square">
+  <img alt="Purifier: Gaussian flow matching" src="https://img.shields.io/badge/Purifier-Gaussian_Flow_Matching-0F766E?style=flat-square">
+</p>
+
+<p>
+  <a href="#demo">Demos</a> ·
+  <a href="#results">Results</a> ·
+  <a href="#setup">Quick start</a> ·
+  <a href="#train-and-resume">Training</a> ·
+  <a href="#adversarial-evaluation">Robustness</a> ·
+  <a href="#repository-layout">Code map</a>
+</p>
+
+</div>
+
+A transparent PyTorch research pipeline for **six-camera 3D detection on nuScenes**:
+train a temporal BEV detector, attack its camera inputs, and measure how much an
+inference-time flow purifier recovers. The detector, attention, matching, losses
+and training loop are implemented in this repository.
+
+## Demo
+
+[![Animated scene-0013: a square BEV prediction panel beside six synchronized camera views](outputs/demo/readme/scene-0013-bev.gif)](outputs/demo/scene-0013-clean-bev-six-camera.mp4)
+
+<p align="center"><strong>One scene. Six cameras. A shared bird’s-eye view.</strong><br>
+Clean observations with predicted 3D boxes · scene-0013 · 20 seconds at 2 fps<br>
+<a href="outputs/demo/scene-0013-clean-bev-six-camera.mp4">
+▶ Open the full-resolution MP4</a></p>
+
+The left BEV panel is square and matches the height of the camera grid. Camera
+rows are front-left / front / front-right and back-right / back / back-left.
+BEV uses forward-up orientation: ego forward is up, and ego left is left.
+These are synchronized annotated keyframes; the boxes are model predictions.
+Solid boxes carry class labels and confidence scores, matching the PGD
+comparison videos. Labels sit beside detections instead of in a bottom legend.
+
+<details>
+<summary><strong>Watch continuous PGD versus FlowPure recovery</strong></summary>
+
+[![CAM_FRONT predictions: continuous PGD on the left and FlowPure-processed PGD on the right](outputs/demo/readme/continuous-pgd-flowpure-front.gif)](outputs/sanitization/flowpure/cosine/cosine-development-20261117-154331-seed42/pgd-flowpure-six-camera.mp4)
+
+**Left: saved PGD → detector. Right: saved PGD → FlowPure → detector.**
+This preview shows the first 40 CAM_FRONT frames from an existing continuous
+development comparison (sigma 0.05, seed 42), cropped from the six-camera video.
+Each arm carries its own temporal history. It is a qualitative example, separate
+from the full evaluation summarized below.
+
+[▶ Full six-camera attack/purification video](outputs/sanitization/flowpure/cosine/cosine-development-20261117-154331-seed42/pgd-flowpure-six-camera.mp4)
+· [▶ Clean/purified-clean comparison](outputs/sanitization/flowpure/cosine/cosine-development-20261117-154331-seed42/clean-flowpure-six-camera.mp4)
+· [▶ Projected reference-grid demo](outputs/demo/reference-grid-scene-0001-six-camera.mp4)
+
+The GIFs are compressed previews of existing MP4s, not canonical adversarial
+observations. Their palettes reserve all ten detection-class colors to match the
+MP4 and BEV overlays. Use saved FP32 perturbations for evaluation and replay.
+The `export_video_preview` helper in `src.utils.viz` preserves this palette when
+creating GIFs from rendered videos.
+
+</details>
+
+## Results
+
+| Evaluation scenes | Unique keyframes | Purifier settings |
+| :---: | :---: | :---: |
+| **120** | **4,814** | **4 sigmas × 3 seeds** |
+
+Full continuous evaluation is complete. The detector and saved attacks are fixed;
+all comparison arms use the same frames with independent temporal memory.
+Baseline mAP is **0.283382 clean** and **0.098364 under PGD**.
+
+| Inference sigma | Purified clean mAP ↑ | Purified PGD mAP ↑ | Clean cost ↓ | Lost-mAP recovery ↑ |
+| --- | ---: | ---: | ---: | ---: |
+| **0.025 — development-selected** | **0.278085** | 0.204349 | **1.87%** | 57.28% |
+| 0.05 | 0.270316 | **0.251696** | 4.61% | **82.87%** |
+| 0.10 | 0.248396 | 0.243611 | 12.35% | 78.50% |
+| 0.20 | 0.200924 | 0.199265 | 29.10% | 54.54% |
+
+Means across purifier seeds 42/43/44. Sigma controls **purifier Gaussian noise**,
+not attack strength. Sigma 0.025 remains development-selected; the stronger
+observed recovery at 0.05 is an additional held-out comparison, not a new selection.
+Clean cost is relative to clean mAP; recovery is the fraction of PGD-lost mAP restored.
+
+<table>
+<tr>
+<td width="50%">
+<a href="outputs/sanitization/flowpure/cosine/final_report/map_vs_sigma.png">
+<img alt="Clean and attacked mAP after purification at four sigma values"
+src="outputs/sanitization/flowpure/cosine/final_report/map_vs_sigma.png"
+width="100%"></a></td>
+<td width="50%">
+<a href="outputs/sanitization/flowpure/cosine/final_report/cost_vs_recovery.png">
+<img alt="Trade-off between relative clean-performance cost and recovered mAP"
+src="outputs/sanitization/flowpure/cosine/final_report/cost_vs_recovery.png"
+width="100%"></a></td>
+</tr>
+</table>
+
+[Full report](outputs/sanitization/flowpure/cosine/final_report/REPORT.md) ·
+[JSON statistics][statistics] ·
+[CSV table](outputs/sanitization/flowpure/cosine/final_report/summary.csv) ·
+[Per-class changes][per-class-plot] ·
+[Localization errors](outputs/sanitization/flowpure/cosine/final_report/localization_errors.svg)
+
+[statistics]: outputs/sanitization/flowpure/cosine/final_report/statistics.json
+[per-class-plot]: outputs/sanitization/flowpure/cosine/final_report/per_class_changes.svg
+
+> These are local prepared-box diagnostics, not official nuScenes leaderboard
+> scores. Evaluation scenes are held out from sanitizer development but were used
+> for detector validation. Recovery is against saved bare-detector attacks;
+> adaptive defended robustness is unestablished. Error bars describe purifier-seed
+> variation, not dataset confidence intervals.
 
 ## What is included
 
-- Six-camera image loading, calibrated resizing, scene manifests, and temporal batches.
-- Shared ResNet18/ResNet50, multi-scale FPN, PyTorch deformable sampling, temporal
-  BEV attention, and a DETR-style detection head.
-- Hungarian matching, focal/L1 losses, mixed precision, gradient accumulation,
-  DDP, resumable checkpoints, and measured runtime estimates.
-- Chronological validation, detection diagnostics, and camera/BEV video exports.
-- White-box classification RGB PGD, saved observation replay, development sweeps,
-  and a frozen evaluation workflow.
+| Perception | Adversarial evaluation | Purification |
+| --- | --- | --- |
+| Calibrated six-camera temporal data | Annotation-assisted white-box classification PGD | Gaussian flow matching with a compact U-Net |
+| Shared ResNet + FPN + BEV attention | Continuous attacked memory and scene resets | Inference-time RGB processing on all six cameras |
+| Hungarian matching and focal/L1 losses | Budget checks, saved deltas and verified replay | Paired clean/PGD evaluation with independent histories |
+| DDP, mixed precision and resumable training | Frozen checkpoint and scene partitions | Per-seed statistics, plots and comparison videos |
 
-Gaussian FlowPure sanitization and the continuous full-corpus comparison are
-complete. The frozen detector, saved PGD and purifier use independent temporal
-states for paired clean/attacked evaluation. The final report includes reproducible
-statistics for external visualization; see [results and reference plots](#results-and-reference-plots).
-Patch/localization attacks are retired, and adaptive PGD/EOT is outside the
-current scope. Saved classification-PGD corpora retain replay compatibility.
+This is a **BEVFormer-style research baseline**, not an exact reproduction of the
+published architecture or leaderboard result. Infrastructure uses PyTorch, SciPy
+and the nuScenes devkit; the primary detector does not wrap OpenMMLab models.
+Patch/localization attacks are retired. Adaptive PGD/EOT is outside the current
+scope. See [TASKS.md](TASKS.md) for status and preserved experimental identities.
 
 ## Model and configuration
 
-```text
-Six synchronized RGB cameras
-    -> shared ResNet backbone -> multi-scale FPN
-    -> temporal self-attention + spatial cross-attention on a BEV grid
-    -> object-query decoder -> class scores and 3D boxes
-```
+### BEV perception
+
+<!-- MANIM_BEV: Replace this placeholder with the BEV image or GIF. -->
+
+> Space reserved for the Manim visual of six-camera BEV perception and
+> temporal memory.
+
+### U-Net flow model
+
+<!-- MANIM_UNET: Replace this placeholder with the U-Net image or GIF. -->
+
+> Space reserved for the Manim visual of the U-Net velocity model.
+
+### How purification works
+
+<!-- MANIM_PURIFICATION:
+Replace this placeholder with the purification visual.
+-->
+
+> Space reserved for the Manim visual of Gaussian perturbation and flow
+> integration back toward clean images.
+
+### Detector configuration
 
 Training reconstructs historical BEV under `no_grad`, then differentiates through
 the current frame. Chronological inference carries BEV within each scene and resets
@@ -84,6 +219,12 @@ The config check does not load the dataset or pretrained weights. A GPU is neede
 for practical full training; CPU execution supports tests and smaller diagnostics.
 The download helper also requires `curl`. No dataset, trained checkpoint, or
 pretrained backbone download is needed just to inspect CLI options with `--help`.
+
+| Start here | What you need |
+| --- | --- |
+| Browse demos, plots and exported statistics | This checkout; no GPU, dataset or weights |
+| Run unit tests and inspect CLI options | Python environment |
+| Train or reproduce inference | Local nuScenes keyframes, the selected configuration and an appropriate GPU allocation; inference also needs the recorded weights |
 
 For an interactive walkthrough:
 
@@ -137,11 +278,16 @@ python -m scripts.build_manifest --dataroot data \
 
 For a smaller experiment:
 
+<details>
+<summary>Build the optional 180/20 scene subset</summary>
+
 ```bash
 python -m scripts.build_manifest --dataroot data \
   --output configs/bevformer_lite_180train_20val/scenes.json \
   --subset-size 200 --validation-fraction 0.1 --seed 42
 ```
+
+</details>
 
 Existing manifests are protected unless `--overwrite` is supplied. When selecting
 a different manifest, update the YAML split counts and experiment paths together.
@@ -184,6 +330,9 @@ GPU. The startup estimate runs by default; `--skip-runtime-estimate` skips it.
 For long jobs, start `tmux new -s bevformer`, run the command, and detach with
 **Ctrl+B, then D**. Reattach with `tmux attach -t bevformer`.
 
+<details>
+<summary><strong>Resume training and manage long-running jobs</strong></summary>
+
 Resume using a **full trainer checkpoint** and the same worker count:
 
 ```bash
@@ -204,6 +353,8 @@ steps count successful optimizer updates, separately from micro-batches and AMP
 skips. For a coordinated checkpointed stop of DDP training, send SIGINT to one
 worker; terminating the launcher can prevent checkpoint saving.
 
+</details>
+
 ## Visualize a checkpoint
 
 Export synchronized videos from a full checkpoint:
@@ -222,7 +373,7 @@ python -m scripts.evaluate \
 
 Choose a scene present in the checkpoint's validation manifest. `comparison`
 shows six-camera ground truth beside six-camera predictions. `bev-camera` shows
-BEV ground truth/predictions on the left and camera predictions on the right.
+a square BEV prediction panel on the left and camera predictions on the right.
 Exports include an MP4 and a JSON sidecar with checkpoint and frame identities.
 
 Omitting `--checkpoint-path` selects the latest full checkpoint located through
@@ -239,16 +390,19 @@ is adapted from
 [Xie et al., On the Adversarial Robustness of Camera-based 3D Object Detection](https://arxiv.org/pdf/2301.10766).
 
 The current sanitizer baseline uses **classification PGD only**. The completed
-`pgd-continuous-evaluation-20261103-213437` corpus contains 4,814 frames from the 120
-evaluation scenes, with independent replay verification. Its frozen settings are
+`pgd-continuous-evaluation-20261103-213437` corpus contains 4,814 frames from
+the 120 evaluation scenes, with independent replay verification. Its settings are
 CAM_FRONT, epsilon 5/255, step 0.5/255, 80 updates, one random start, seed 42,
 FP32, full current-frame gradients and continuous adversarial history with zero
 clean warmup. Use `configs/adversarial/pgd_continuous_evaluation.yaml`
 and the matching data/output run directories as the primary references.
-There is no need to regenerate attacks or retrain the detector to start sanitizer
-integration. See [TASKS.md](TASKS.md) for current implementation steps.
+Reuse the verified attacks and frozen detector for paired sanitizer comparisons.
+See [TASKS.md](TASKS.md) for completed work and artifact identities.
 Isolated corpora and their reports remain historical diagnostics; active
 sanitizer evaluation uses continuous PGD only.
+
+<details>
+<summary><strong>Freeze a baseline, inspect PGD and generate a corpus</strong></summary>
 
 ### Freeze the baseline
 
@@ -295,8 +449,9 @@ new attack run; it preserves clean forward values, detector weights and the
 fixed preceding temporal state. PGD optimizes input pixels, so regenerating
 attacks does not retrain the detector. The completed primary PGD corpus used
 80 iterations; the development YAML's 20-iteration baseline is a separate setting.
-Classification maximizes the final decoder classification loss. Full-scene generation supports
-isolated, continuous, and burst protocols through `PGDCorpusConfig`; generation/replay uses
+Classification maximizes the final decoder classification loss. Full-scene
+generation supports isolated, continuous, and burst protocols through
+`PGDCorpusConfig`; generation/replay uses
 `scripts.generate_adversarial corpus` with a corpus YAML. Use the `replay`
 subcommand to verify an existing corpus, `report-phases` for attack/recovery
 metrics, and `report-repeats` for paired sweep variability. Each subcommand has
@@ -318,6 +473,8 @@ Preserve the recorded source, configuration and worker schedule for resume.
 The matching workflow log contains `status.json` for progress inspection.
 Seeds alone do not guarantee bitwise-identical regenerated CUDA attacks;
 retain saved perturbations and replay verification for paired comparisons.
+
+</details>
 
 ### Identity verification and sanitizer comparison
 
@@ -393,8 +550,8 @@ panels use all six cameras for inference and display CAM_FRONT detections, with
 identical confidence filtering and isolated clean temporal history. Only MP4s
 and JSON provenance/predictions are saved. `--max-frames` limits a chronological
 prefix; `--fps` changes playback speed. Existing outputs are never overwritten.
-The default `--mode detection` preserves the original ground-truth/prediction
-and BEV-camera video layouts.
+The default `--mode detection` provides the ground-truth/prediction comparison
+and square BEV-camera prediction layouts.
 
 ### Results and reference plots
 
@@ -402,6 +559,16 @@ The [final report](outputs/sanitization/flowpure/cosine/final_report/REPORT.md)
 summarizes all four inference sigmas on 120 evaluation scenes / 4,814 frames,
 with three purifier seeds and verified common reference predictions. It includes
 clean cost, lost-mAP recovery, per-class changes and localization errors.
+
+The small JSON/CSV handoff is versioned with the figures. External presentation
+importers should read `final_report/statistics.json` (schema
+`flowpure_reference_figures_v1`), not parse prose in `TASKS.md`. Its `summary`
+contains the four mean rows, `replicates` the per-seed metrics/timings, `per_class`
+the per-class values, and `aggregate_metrics` the means and seed standard
+deviations. Baselines live in `identity.references`; `units` and `formulas`
+define their interpretation. See the final report for the full field mapping.
+`final_report/frozen_detector.json` supplies a checkpoint-derived architecture
+excerpt: the evaluated detector has **six BEV encoder and six decoder layers**.
 
 Regenerate statistics and reference figures without running inference:
 
@@ -412,11 +579,15 @@ PYTHONPATH=. MPLBACKEND=Agg python -m scripts.report_flowpure \
 ```
 
 The output includes `statistics.json`, `summary.csv`, `replicates.csv`,
-`per_class.csv`, `aggregate_metrics.csv`, 300-DPI PNGs and vector SVGs. These are a handoff for external
-Manim animations: use the numerical exports, units and formulas rather than
-extracting values from screenshots. Seed standard deviations are not confidence
-intervals. Original reports/checkpoints must be available locally; ignored
-artifacts are not downloaded automatically by this command.
+`per_class.csv`, `aggregate_metrics.csv`, 300-DPI PNGs and vector SVGs. These are
+a handoff for external Manim animations: use the numerical exports, units and
+formulas rather than extracting values from screenshots. Seed standard
+deviations are not confidence intervals. Reading the versioned handoff requires
+no weights or local experiment
+reports. Regeneration requires the original per-seed reports and summary files
+referenced by the comparison; these larger local artifacts are not downloaded
+automatically. The frozen detector excerpt is separate provenance, preserved by
+the report command.
 
 Six-camera plots and videos use front-left/front/front-right above
 back-right/back/back-left. Panels move as whole images; pixels are not mirrored
@@ -481,21 +652,10 @@ reference evaluation; `adversarial_corpus.py` owns PGD execution and replay;
 `src/utils/viz/video.py`. `overfit.py` remains the training correctness diagnostic.
 Optimizer and scheduler registries share `src/optim/registries.py`.
 
-Generated artifacts and private dataset files are local, not prerequisites bundled
-with the source. Reusable inputs belong under `configs/`; avoid moving or deleting
+Datasets, weights and raw run artifacts remain local. Selected demo media and
+the small final statistical handoff are versioned for browsing without inference.
+Reusable inputs belong under `configs/`; avoid moving or deleting
 artifacts belonging to an active workflow. Each CLI exposes additional options
 through `python -m scripts.SCRIPT_NAME --help`.
 Keep Python code in `scripts/` and `src/`, never under `logs/`. Record source
 revisions and hashes in run metadata rather than copying executable backups.
-
-## Development
-
-See [AGENTS.md](AGENTS.md) for design contracts, coding conventions, and the
-implementation plan. Keep reusable model/data/attack logic in `src/` and CLI
-orchestration in `scripts/`. Preserve tests for geometry, temporal state, and
-replay equivalence when changing those contracts.
-
-README documents the supported pipeline and entry points. Detailed experimental
-results, timings, and per-run decisions belong in run artifacts, not an accumulating
-README changelog. Update README and AGENTS when interfaces, conventions, or plans
-change, rather than after each run.

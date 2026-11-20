@@ -6,6 +6,7 @@ from .robustness import export_flowpure_report
 from .video import (
     _bev_camera_frame,
     _comparison_frame,
+    export_video_preview,
     plot_bev_camera_predictions,
     render_adversarial_camera_comparison
 )

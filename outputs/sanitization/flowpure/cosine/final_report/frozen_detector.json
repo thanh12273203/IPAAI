@@ -1,0 +1,213 @@
+{
+  "schema": "frozen_detector_handoff_v1",
+  "description": "Checkpoint-derived configuration excerpt for presentation consumers; no weights or dataset records included.",
+  "checkpoint_path": "logs/bevformer_r50_256_bev100_450x800_700train_150val/BEVFormer/checkpoints/20260927-000625-032054.pt",
+  "checkpoint_sha256": "62771c91952ad4524107ab3e71d370b439202484152ac6dc5d11236a574fe4fb",
+  "checkpoint_format": "bevformer_trainer_v1",
+  "checkpoint_bytes": 480290467,
+  "source_path": "logs/adversarial/bevformer_r50_epoch16/frozen/source.json",
+  "source_sha256": "17bd7588d614c37d0647d80f4055e955fd4ac37f60240d2283510051538e826f",
+  "contract_sha256": "c97400d44a9bdcc61f5052793f9662f73dc22633efd8e13a7b97d9e15815ed6d",
+  "epoch": 16,
+  "optimizer_step": 224959,
+  "model": {
+    "model_dim": 256,
+    "backbone_checkpoint": null,
+    "freeze_batch_norm": true,
+    "backbone": "resnet50",
+    "backbone_weights": "IMAGENET1K_V1",
+    "query_init_std": 1.0,
+    "head_hidden_layers": 2,
+    "fpn_variant": "c4_c5_topdown_p6_conv",
+    "num_attention_heads": 8,
+    "num_sampling_points": 4,
+    "num_spatial_sampling_points": 8,
+    "use_camera_embeddings": true,
+    "use_level_embeddings": true,
+    "use_can_bus_embedding": false,
+    "num_reference_heights": 4,
+    "attention_chunk_size": 512,
+    "bev_shape": [
+      100,
+      100
+    ],
+    "bev_range": [
+      -51.2,
+      -51.2,
+      51.2,
+      51.2
+    ],
+    "reference_height_range": [
+      -5.0,
+      3.0
+    ],
+    "detach_history": true,
+    "sca_variant": "cyclic_height_points_camera_mean",
+    "tsa_variant": "aligned_history_current_separate_softmax_mean",
+    "num_encoder_layers": 6,
+    "ffn_dim": 512,
+    "encoder_dropout": 0.1,
+    "position_variant": "learned_row_column_sum",
+    "num_object_queries": 300,
+    "num_decoder_layers": 6,
+    "num_decoder_heads": 8,
+    "num_decoder_points": 4,
+    "decoder_ffn_dim": 512,
+    "decoder_dropout": 0.1,
+    "box_z_range": [
+      -5.0,
+      3.0
+    ],
+    "box_encoding": "ego_xyz_logwlh_sincos_v1",
+    "detection_variant": "deformable_xy_iterative_xyz_v1",
+    "detection_score_threshold": 0.1,
+    "max_detections": 300
+  },
+  "data": {
+    "dataroot": "data",
+    "manifest_path": "configs/nuscenes_official_trainval/scenes.json",
+    "history_frames": 3,
+    "image_size": [
+      450,
+      800
+    ],
+    "mean": [
+      0.485,
+      0.456,
+      0.406
+    ],
+    "std": [
+      0.229,
+      0.224,
+      0.225
+    ],
+    "center_range": [
+      -51.2,
+      -51.2,
+      -5.0,
+      51.2,
+      51.2,
+      3.0
+    ],
+    "batch_size": 1,
+    "num_workers": 0,
+    "pin_memory": true,
+    "seed": 42,
+    "box_encoding": "ego_xyz_logwlh_sincos_v1",
+    "filter_empty_boxes": true
+  },
+  "loss": {
+    "objective_version": "metric_centers_v2",
+    "classification_weight": 2.0,
+    "box_weight": 0.25,
+    "matching_classification_weight": 2.0,
+    "matching_box_weight": 0.25,
+    "focal_alpha": 0.25,
+    "focal_gamma": 2.0,
+    "box_code_weights": [
+      1.0,
+      1.0,
+      1.0,
+      1.0,
+      1.0,
+      1.0,
+      1.0,
+      1.0
+    ],
+    "matching_box_code_weights": [
+      1.0,
+      1.0,
+      1.0,
+      1.0,
+      1.0,
+      1.0,
+      1.0,
+      1.0
+    ],
+    "auxiliary_losses": true,
+    "auxiliary_weight": 1.0
+  },
+  "train": {
+    "task_mode": "detection",
+    "batch_size": 1,
+    "files_per_step": 0,
+    "criterion": {
+      "name": "detection_loss",
+      "kwargs": {}
+    },
+    "optimizer": {
+      "name": "adamw",
+      "kwargs": {
+        "lr": 0.0002,
+        "weight_decay": 0.01
+      },
+      "paramwise_lr": {
+        "image_encoder.backbone": 0.1
+      }
+    },
+    "optimizer_wrapper": null,
+    "scheduler": {
+      "name": "warmup_cosine_lr",
+      "kwargs": {
+        "total_steps": 225040,
+        "warmup_steps": 500,
+        "warmup_start_factor": 0.3333333333333333,
+        "min_lr_ratio": 0.001
+      }
+    },
+    "scheduler_interval": "optimizer_step",
+    "callbacks": null,
+    "num_epochs": 16,
+    "start_epoch": 0,
+    "logging_dir": "logs/bevformer_r50_256_bev100_450x800_700train_150val",
+    "logging_steps": 1000,
+    "eval_strategy": "epoch",
+    "eval_steps": 0,
+    "progress_bar": false,
+    "best_model_monitor": "val_loss",
+    "best_model_mode": "min",
+    "save_best": true,
+    "save_ckpt": true,
+    "save_fig": true,
+    "num_workers": 0,
+    "pin_memory": true,
+    "precision": "fp16",
+    "gradient_accumulation_steps": 1,
+    "max_grad_norm": 35.0,
+    "seed": 42,
+    "check_component_gradients": false,
+    "shuffle_train": true,
+    "validation_precision": "fp32",
+    "validate_at_epoch_end": true,
+    "max_optimizer_steps": null,
+    "checkpoint_steps": 0,
+    "validation_mode": "chronological"
+  },
+  "world_size": 2,
+  "training_scene_count": 700,
+  "validation_scene_count": 150,
+  "tensor_layer_indices": {
+    "encoder": [
+      0,
+      1,
+      2,
+      3,
+      4,
+      5
+    ],
+    "decoder": [
+      0,
+      1,
+      2,
+      3,
+      4,
+      5
+    ]
+  },
+  "verification": {
+    "checkpoint_hash_matches_frozen_source": true,
+    "complete_contract_matches_frozen_source_after_json_normalization": true,
+    "layer_indices_match_configuration": true
+  },
+  "scope_note": "The contract hash identifies the complete original contract, including dataset records omitted from this excerpt. Older three-layer plans do not describe this checkpoint."
+}

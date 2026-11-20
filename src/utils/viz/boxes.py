@@ -9,6 +9,7 @@ from torch import Tensor
 
 from ._camera import _camera_indices
 from ._figure import _finish_figure
+from .geometry import _bev_plot_coordinates, _set_bev_axes
 from ..data import DETECTION_CLASSES
 from ..geometry import BOX_EDGES, box_corners, project_box_edges
 
@@ -46,6 +47,9 @@ def plot_bev_boxes(
     """
     Plot metric ground-truth or decoded boxes in reference-ego BEV.
 
+    Display forward (`+ego x`) upward and left (`+ego y`) to the left.
+    Input boxes, rotations and bounds retain their original ego coordinates.
+
     Parameters
     ----------
     boxes : Tensor
@@ -71,18 +75,23 @@ def plot_bev_boxes(
         Returned only when `show=False`; otherwise displayed once.
     """
     colors = _box_colors(labels, len(boxes), 'tab:blue')
-    corners = box_corners(boxes, rotations).detach().cpu()
+    corners = _bev_plot_coordinates(box_corners(boxes, rotations).detach().cpu())
     values = boxes.detach().cpu()
     figure, axis = plt.subplots(figsize=(6, 6))
     for box, points, color in zip(values, corners, colors):
         for first, second in BOX_EDGES:
             axis.plot(points[[first, second], 0], points[[first, second], 1], color=color)
 
-        axis.arrow(box[0], box[1], box[6].cos() * box[4] / 2, box[6].sin() * box[4] / 2, head_width=0.3, color=color)
+        axis.arrow(
+            -box[1],
+            box[0],
+            -box[6].sin() * box[4] / 2,
+            box[6].cos() * box[4] / 2,
+            head_width=0.3,
+            color=color
+        )
 
-    axis.set(xlabel='Ego x (m)', ylabel='Ego y (m)', aspect='equal')
-    axis.set_xlim(bev_range[0], bev_range[2])
-    axis.set_ylim(bev_range[1], bev_range[3])
+    _set_bev_axes(axis, bev_range)
     axis.grid(True)
     _class_legend(axis, labels)
     figure.tight_layout()
@@ -193,6 +202,8 @@ def plot_detection_comparison(
     """
     Overlay target and predicted metric boxes in the current ego BEV.
 
+    Both arms use the same forward-up display; input boxes remain in ego axes.
+
     Parameters
     ----------
     target_boxes : Tensor
@@ -223,7 +234,7 @@ def plot_detection_comparison(
     """
     figure = plot_bev_boxes(target_boxes, bev_range=bev_range, labels=target_labels, show=False)
     axis = figure.axes[0]
-    corners = box_corners(predicted_boxes).detach().cpu()
+    corners = _bev_plot_coordinates(box_corners(predicted_boxes).detach().cpu())
     colors = _box_colors(predicted_labels, len(predicted_boxes), 'tab:orange')
     for points, color in zip(corners, colors):
         for first, second in BOX_EDGES:

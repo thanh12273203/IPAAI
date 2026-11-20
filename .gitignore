@@ -15,3 +15,12 @@ venv/*
 /outputs/**/*.csv
 /outputs/**/*.json
 /outputs/adversarial/**/predictions/
+
+# Small, reviewed presentation data; raw experiment artifacts remain local.
+!/outputs/sanitization/flowpure/cosine/final_report/statistics.json
+!/outputs/sanitization/flowpure/cosine/final_report/summary.csv
+!/outputs/sanitization/flowpure/cosine/final_report/replicates.csv
+!/outputs/sanitization/flowpure/cosine/final_report/per_class.csv
+!/outputs/sanitization/flowpure/cosine/final_report/aggregate_metrics.csv
+!/outputs/sanitization/flowpure/cosine/final_report/frozen_detector.json
+!/outputs/sanitization/flowpure/cosine/cosine-continuous-sigma-comparison-20261119-012346.json

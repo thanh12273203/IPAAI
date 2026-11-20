@@ -10,6 +10,7 @@ from torch import Tensor
 from ._camera import _camera_indices
 from ._figure import _finish_figure
 from .boxes import _box_colors, plot_camera_boxes
+from .geometry import _bev_plot_coordinates, _set_bev_axes
 from ..data import CAMERA_CHANNELS
 from ..geometry import BOX_EDGES, box_corners
 from ...configs import DataConfig
@@ -195,7 +196,7 @@ def plot_model_batch(
     camera_figure.suptitle("Current-frame ground truth | filtered targets with full annotation rotations")
 
     summary, (bev_axis, text_axis) = plt.subplots(1, 2, figsize=(12, 6), layout='constrained')
-    corners = box_corners(target['boxes'], target['rotations_ego']).detach().cpu()
+    corners = _bev_plot_coordinates(box_corners(target['boxes'], target['rotations_ego']).detach().cpu())
     colors = _box_colors(target['labels'], len(corners), 'tab:blue')
     for points, color in zip(corners, colors):
         for first, second in BOX_EDGES:
@@ -203,7 +204,7 @@ def plot_model_batch(
 
     bev_axis.scatter([0], [0], color='black', marker='^', label='Ego origin')
     bounds = config.center_range
-    bev_axis.set(xlim=(bounds[0], bounds[3]), ylim=(bounds[1], bounds[4]), xlabel='Ego x (m)', ylabel='Ego y (m)', aspect='equal')
+    _set_bev_axes(bev_axis, (bounds[0], bounds[1], bounds[3], bounds[4]))
     bev_axis.grid(True)
     bev_axis.legend()
     bev_axis.set_title("Current-ego ground-truth boxes")

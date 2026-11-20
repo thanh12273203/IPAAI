@@ -17,16 +17,25 @@ Current deliverables:
 - [x] Export the four-sigma table, per-seed/per-class statistics and reference
   plots for a separate Manim repository. Keep units, formulas, source hashes and
   uncertainty interpretation with the exports.
-- [x] Compact project status and update README workflows for the completed system.
+- [x] Compact project status and update README workflows for the completed system,
+  with animated demo previews, the final results table and reference plots.
+  GIF previews preserve the shared detection-class palette used by the MP4s.
 - [x] Verify all existing six-camera artifacts with rear row
   back-right/back/back-left; retain front-left/front/front-right above.
 - [x] Verify the new scene-0013 video: 40 frames at 2 fps, square BEV prediction
   panel on the left matching the height of the six-camera grid. Clean observations
   and frozen epoch-16 detector, as requested. Verified 40 frames at 2 fps;
-  BEV panel 408x408, camera grid 960x408. Output:
+  BEV panel 408x408, camera grid 960x408. Shared BEV displays use forward-up
+  orientation (`horizontal=-ego y`, `vertical=ego x`). The demo uses solid
+  class/confidence-labeled boxes, matching PGD comparisons, without a footer
+  legend. Output:
   `outputs/demo/scene-0013-clean-bev-six-camera.mp4`.
 
 Final statistics/narrative: `outputs/sanitization/flowpure/cosine/final_report/`.
+The numerical JSON/CSV handoff and checkpoint-derived architecture excerpt are
+explicit Git exceptions. Presentation importers read `statistics.json`, not
+sentences in this evolving task document. Full local reports are required only
+to regenerate and re-verify the exports.
 Authoritative combined comparison:
 `outputs/sanitization/flowpure/cosine/cosine-continuous-sigma-comparison-20261119-012346.json`.
 Sigma 0.025 remains development-selected (30 scenes / 1,205 frames; predeclared
@@ -37,8 +46,10 @@ retune the selected setting using these results.
 ## Frozen experimental contract
 
 - Detector: completed epoch-16 ResNet-50 BEVFormer-Lite, 450x800 images, 100x100
-  BEV, width 256, three encoder layers, six decoder layers and 300 queries.
+  BEV, width 256, six encoder layers, six decoder layers and 300 queries.
   Identity/config: `logs/adversarial/bevformer_r50_epoch16/frozen/source.json`.
+  Portable checkpoint-derived excerpt:
+  `outputs/sanitization/flowpure/cosine/final_report/frozen_detector.json`.
 - Dataset: 700 training scenes; official validation split partitioned into 30
   sanitizer-development and 120 evaluation scenes. The detector previously
   monitored all 150 validation scenes; these are not untouched detector test data.

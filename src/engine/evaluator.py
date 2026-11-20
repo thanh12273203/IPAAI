@@ -253,6 +253,16 @@ def export_comparison_video(
                             'bev_xywh': [0, 76, side, side],
                             'camera_grid_xywh': [side, 76, 960, side]
                         }
+                        metadata['bev_display'] = {
+                            'horizontal': '-ego_y',
+                            'vertical': 'ego_x',
+                            'forward': 'up'
+                        }
+                        metadata['prediction_style'] = {
+                            'outlines': 'solid',
+                            'labels': 'class_and_confidence',
+                            'legend_footer': False
+                        }
 
                     writer = cv2.VideoWriter(str(output_path), cv2.VideoWriter_fourcc(*'mp4v'), fps, (frame.shape[1], frame.shape[0]))
                     if not writer.isOpened():

@@ -10,6 +10,12 @@ from raster figures. No HTML index or frame-by-frame image exports are required.
 The frozen epoch-16 ResNet-50 BEVFormer-Lite detector was evaluated on 120
 nuScenes scenes / 4,814 unique keyframes. These scenes were held out from
 sanitizer development, but were previously part of detector validation.
+The checkpoint uses width 256, a 100x100 BEV grid, **six BEV encoder layers**,
+six decoder layers and 300 object queries. `frozen_detector.json` is a portable
+excerpt of the checkpoint configuration, verified against its frozen SHA256 and
+the six encoder/decoder layer indices in its weight tensors. The earlier
+three-encoder-layer statement in `TASKS.md` was a documentation error; the
+training YAML and six-layer presentation diagram were correct.
 Each observation contains six synchronized 450x800 camera images. Each arm
 carries its own chronological BEV and resets at scene boundaries/gaps.
 
@@ -93,6 +99,39 @@ The saved attacks target the bare detector. Adaptive PGD/EOT was removed from
 scope: no claim of adaptive white-box robustness, physical robustness,
 cross-attack generalization or certified worst-case protection follows.
 
+## Presentation importer contract
+
+Read `statistics.json` with schema `flowpure_reference_figures_v1`. Do not parse
+`TASKS.md` sentences, which change as work is completed. These files are small
+reviewed Git exceptions; raw predictions, checkpoints and per-run reports remain
+local. All paths in provenance refer to the IPAAI repository root, not the
+presentation repository's working directory.
+
+| JSON field | Contents |
+| --- | --- |
+| `summary` | Four mean rows: `sigma`, `purified_clean_mAP`, `purified_pgd_mAP`, `relative_clean_cost`, `lost_map_recovery` |
+| `identity.references.clean.mAP` / `.pgd.mAP` | Fixed clean/PGD baselines |
+| `replicates` | Per-sigma/seed/arm metrics and seconds per six-camera keyframe |
+| `aggregate_metrics` | Per-sigma/arm/metric `mean`, `std_ddof0`, `seed_count` |
+| `per_class` | Per-sigma/seed/arm/class AP and TP errors |
+| `units`, `formulas`, `uncertainty` | Metric units, paired denominators and seed-variability interpretation |
+| `sources`, `comparison_source`, `identity` | Original source hashes and shared checkpoint/corpus/sample identities |
+
+Arm identifiers are `clean`, `pgd`, `random_noise`, `sanitized_clean` and
+`sanitized_pgd`. The summary uses `purified_*` column names; raw arm records use
+`sanitized_*`. Costs/recovery and AP values are fractions. Multiply by 100 only
+when displaying percentages. Missing per-class TP values remain unavailable.
+The companion comparison JSON records `status: complete`; it and `summary.csv`
+duplicate the aggregate rows for convenient readers. Its linked original
+per-seed summaries are provenance references, not dependencies for reading this
+self-contained handoff. No checkpoint is required to plot these exported values.
+
+The presentation should now describe **full evaluation**, retaining the limits
+above and the development-selected sigma 0.025. The new scene-0013 clean-input
+BEV/six-camera video overlays model predictions; it is a detection demonstration,
+not an unlabeled dataset montage. Camera panels follow front-left/front/front-right
+and back-right/back/back-left without mirroring the images.
+
 ## Rebuild
 
 From the repository root:
@@ -106,3 +145,6 @@ PYTHONPATH=. MPLBACKEND=Agg python -m scripts.report_flowpure \
 This verifies original report hashes and comparison identities, then rebuilds the
 JSON/CSV and PNG/SVG reference artifacts. It does not run inference or overwrite
 source evaluation reports. This narrative remains an authored interpretation.
+Regeneration needs the original local per-seed reports and summaries. Reading
+the exported handoff on another checkout does not. `frozen_detector.json` is a
+separate checkpoint-derived provenance excerpt and is not rewritten by this command.

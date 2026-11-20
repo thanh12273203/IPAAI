@@ -12,6 +12,25 @@ from ._camera import _camera_indices
 from ._figure import _finish_figure
 
 
+def _bev_plot_coordinates(points: Tensor) -> Tensor:
+    return torch.stack((-points[..., 1], points[..., 0]), dim=-1)
+
+
+def _bev_plot_extent(bev_range: Tuple[float, ...]) -> Tuple[float, float, float, float]:
+    return (-bev_range[3], -bev_range[1], bev_range[0], bev_range[2])
+
+
+def _set_bev_axes(axis: plt.Axes, bev_range: Tuple[float, ...]) -> None:
+    horizontal_min, horizontal_max, forward_min, forward_max = _bev_plot_extent(bev_range)
+    axis.set(
+        xlim=(horizontal_min, horizontal_max),
+        ylim=(forward_min, forward_max),
+        xlabel="Right / -ego y (m)",
+        ylabel="Forward / ego x (m)",
+        aspect='equal'
+    )
+
+
 def plot_camera_reference_points(
     images: Tensor,
     pixels: Tensor,
@@ -122,10 +141,13 @@ def plot_bev_features(
     """
     Display current BEV features as PCA colors, without semantic class meaning.
 
+    Display forward (`+ego x`) upward and left (`+ego y`) to the left.
+
     Parameters
     ----------
     bev_features : Tensor
-        Current ego feature map `[C, H, W]` for one sample.
+        Current ego feature map `[C, H, W]` for one sample, with ego-y rows
+        and ego-x columns. Only the displayed image is reoriented.
     bev_range : Tuple[float, ...]
         Metric xmin, ymin, xmax, ymax boundaries.
     savefig : str or Path, optional
@@ -144,11 +166,12 @@ def plot_bev_features(
 
     figure, axis = plt.subplots(figsize=(6, 6))
     axis.imshow(
-        _feature_rgb([bev_features])[0],
+        np.rot90(_feature_rgb([bev_features])[0], k=-1),
         origin='lower',
-        extent=(bev_range[0], bev_range[2], bev_range[1], bev_range[3])
+        extent=_bev_plot_extent(bev_range)
     )
-    axis.set(title="Current BEV features — PCA colors (not semantic classes)", xlabel="Ego x (m)", ylabel="Ego y (m)", aspect='equal')
+    _set_bev_axes(axis, bev_range)
+    axis.set_title("Current BEV features — PCA colors (not semantic classes)")
     figure.tight_layout()
     return _finish_figure(figure, savefig, show)
 
@@ -163,6 +186,8 @@ def plot_bev_alignment(
 ) -> Optional[Figure]:
     """
     Compare historical BEV features before and after ego-motion compensation.
+
+    Display forward (`+ego x`) upward and left (`+ego y`) to the left.
 
     Parameters
     ----------
@@ -190,12 +215,12 @@ def plot_bev_alignment(
 
     values = _feature_rgb([previous_bev, aligned_bev])
     figure, axes = plt.subplots(1, 2, figsize=(8, 4))
-    extent = (bev_range[0], bev_range[2], bev_range[1], bev_range[3])
+    extent = _bev_plot_extent(bev_range)
     for axis, value, title in zip(axes, values, ('Previous ego', 'Aligned to current ego')):
-        axis.imshow(value, origin='lower', extent=extent)
+        # With a lower image origin, clockwise array rotation puts +ego x up.
+        axis.imshow(np.rot90(value, k=-1), origin='lower', extent=extent)
         axis.set_title(title + " | feature PCA")
-        axis.set_xlabel('Ego x (m)')
-        axis.set_ylabel('Ego y (m)')
+        _set_bev_axes(axis, bev_range)
 
     figure.tight_layout()
     return _finish_figure(figure, savefig, show)

@@ -1143,6 +1143,13 @@ def test_video_evaluation_cli_uses_checkpoint_and_exports_synchronized_frames(da
     if layout == 'bev-camera':
         assert report['panel_geometry']['bev_xywh'] == [0, 76, 688, 688]
         assert report['panel_geometry']['camera_grid_xywh'] == [688, 76, 960, 688]
+        assert report['bev_display'] == {
+            'horizontal': '-ego_y', 'vertical': 'ego_x', 'forward': 'up'
+        }
+        assert report['prediction_style'] == {
+            'outlines': 'solid', 'labels': 'class_and_confidence', 'legend_footer': False
+        }
+        assert report['video_size'] == [1648, 764]
 
     assert report['model']['bev_shape'] == [4, 4]
     assert report['data']['history_frames'] == 0

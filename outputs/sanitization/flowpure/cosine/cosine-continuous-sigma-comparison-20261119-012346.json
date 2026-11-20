@@ -1,0 +1,41 @@
+{
+  "status": "complete",
+  "scope": "Three seeds, 120 evaluation scenes / 4814 unique frames, continuous purified history, fixed cosine checkpoint.",
+  "checkpoint_sha256": "91e2e23c49fca67eb5c5341431d2499a387ccdc8fa3ae41b0516c324a465b636",
+  "reference_and_sample_identity_verified": true,
+  "rows": [
+    {
+      "sigma": 0.025,
+      "purified_clean_mAP": 0.2780845211482191,
+      "purified_pgd_mAP": 0.20434940729132284,
+      "relative_clean_cost": 0.018695100388930897,
+      "lost_map_recovery": 0.5728381170744001,
+      "summary": "outputs/sanitization/flowpure/cosine/cosine-continuous-evaluation-20261118-140655-summary.json"
+    },
+    {
+      "sigma": 0.05,
+      "purified_clean_mAP": 0.2703155156817452,
+      "purified_pgd_mAP": 0.2516956968316874,
+      "relative_clean_cost": 0.04611037362268455,
+      "lost_map_recovery": 0.8287380113132009,
+      "summary": "outputs/sanitization/flowpure/cosine/cosine-continuous-sigma005-evaluation-20261119-012346-summary.json"
+    },
+    {
+      "sigma": 0.1,
+      "purified_clean_mAP": 0.2483961727670038,
+      "purified_pgd_mAP": 0.24361134520737218,
+      "relative_clean_cost": 0.12345936992667636,
+      "lost_map_recovery": 0.7850432520039666,
+      "summary": "outputs/sanitization/flowpure/cosine/cosine-continuous-sigma010-evaluation-20261119-012346-summary.json"
+    },
+    {
+      "sigma": 0.2,
+      "purified_clean_mAP": 0.2009238370598061,
+      "purified_pgd_mAP": 0.19926468855647092,
+      "relative_clean_cost": 0.29097978937722496,
+      "lost_map_recovery": 0.5453559426714123,
+      "summary": "outputs/sanitization/flowpure/cosine/cosine-continuous-sigma020-evaluation-20261119-012346-summary.json"
+    }
+  ],
+  "selection_note": "Requested held-out comparison; development-selected sigma 0.025 remains unchanged."
+}
