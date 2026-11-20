@@ -1,432 +1,224 @@
 # AGENTS.md - BEVFormer-Lite Project Contracts
 
-## Project Status and Scope
+## Completed Project and Sources of Truth
 
-Read this file and [TASKS.md](TASKS.md) at the start of each session. This file
-defines durable contracts and conventions; TASKS records current status, artifact
-identities and next actions. Use [README.md](README.md) for setup/workflows and
-[REMEDIATION.md](docs/audits/REMEDIATION.md) for audit dispositions. Preserve
-original run snapshots and historical audit reports.
+Read this file at the start of each session. Use [README.md](README.md) for
+setup, workflows, references and the completed comparison. Detailed measurements,
+portable statistics and the checkpoint-derived architecture are in
+`outputs/sanitization/flowpure/cosine/final_report/`. Preserve original run
+snapshots and experimental provenance; resolve identities from saved contracts,
+not mutable presets.
 
-This is a repository-owned, reduced BEVFormer-style camera-only 3D detector and
-inference-time sanitization pipeline on nuScenes. It is a BEVFormer-Lite research
-baseline, not an exact reproduction of the 2022 leaderboard model. Document
-architectural departures and measure accuracy/memory rather than inferring them
-from published ablations.
+This repository implements a reduced BEVFormer-style camera-only 3D detector
+and Gaussian FlowPure inference-time sanitization on nuScenes. The scoped study
+is complete: detector training, continuous classification PGD, independent
+replay, purifier training and paired evaluation. No additional training, attack
+study or architecture search is scheduled. It is a repository-owned research
+baseline, not an exact reproduction of the 2022 leaderboard architecture.
 
-Keep the baseline task limited to 3D object detection; do not add map segmentation
-before detection training is stable or add LiDAR as a baseline model input.
+### Frozen experiment
 
-The scoped pipeline is complete: frozen epoch-16 detector, continuous
-classification PGD, independent replay, Gaussian FlowPure training and paired
-evaluation on 120 scenes / 4,814 frames. Four inference sigmas and three purifier
-seeds are evaluated. No additional study is scheduled; detailed measurements and
-portable statistics live in `outputs/sanitization/flowpure/cosine/final_report/`.
+| Component | Completed configuration |
+| --- | --- |
+| Detector | Epoch-16 ResNet50, width 256, six BEV encoder and six decoder layers, 300 queries |
+| Inputs | Six 450×800 RGB cameras; up to three previous annotated keyframes |
+| Features / BEV | FPN strides 16/32/64; 100×100 grid; x/y range `[-51.2, 51.2]` m |
+| Detector data | 700 official training scenes; all 150 official validation scenes monitored |
+| Sanitizer partition | 30 development / 120 evaluation scenes from official validation |
+| Primary PGD | CAM_FRONT, RGB Linf `5/255`, step `0.5/255`, 80 updates, one uniform random start, seed 42, FP32 |
+| Temporal attack | Continuous attacked history, zero clean warmup, full current-frame decoder gradients; previous BEV detached |
+| Purifier | Compact width-64 U-Net, multipliers `[1,2,2,4]`, two blocks/scale; ten epochs / 26,380 updates |
+| Purifier training | Global batch 64, Adam LR 2e-4 decaying to 5e-5; paired Gaussian flow matching |
+| Evaluation | Four inference sigmas 0.025/0.05/0.1/0.2 × seeds 42/43/44; 120 scenes / 4,814 frames |
 
-### Defaults versus the frozen experiment
+Sigma 0.025 remains development-selected under the predeclared clean-cost and
+recovery criteria. Sigma 0.05's stronger observed held-out recovery does not
+retroactively change selection. Evaluation is held out from sanitizer development,
+not an untouched detector test set. Keep the scene partition fixed.
 
-| Setting | Original resource-conscious baseline | Frozen detector |
-| --- | --- | --- |
-| Backbone / width | Shared ResNet18 / 128 | Shared ResNet50 / 256 |
-| BEV encoder / decoder layers | 1 / reduced 2–3-layer starting point | 6 / 6 |
-| Images / BEV grid / queries | 450×800 / 100×100 / approximately 300 | 450×800 / 100×100 / 300 |
-| Dataset | 180 train / 20 model-val scenes from official training split | 700 official train / 150 official validation scenes |
-| Training | Laptop-oriented staged development | Completed 16 epochs |
+Canonical identities:
 
-Both use six synchronized cameras, multi-scale FPN (`1/16`, `1/32`, `1/64`),
-approximately `[-51.2, 51.2]` meters on both BEV ground axes (1.024 m cells), and
-up to three historical keyframes plus the current frame. `LIDAR_TOP` remains
-auxiliary metadata, never a baseline detector input. The earlier proposed
-ResNet50/three-encoder-layer/180–20 experiment is historical; it does not describe
-the frozen checkpoint. Resolve architecture from the saved checkpoint contract,
-not a mutable YAML or an earlier plan.
+- Detector source: `logs/adversarial/bevformer_r50_epoch16/frozen/source.json`;
+  portable architecture: `final_report/frozen_detector.json` under the report root.
+- Scene partition: `configs/adversarial/scenes.json`.
+- Primary corpus: `pgd-continuous-evaluation-20261103-213437` under
+  `{data,logs,outputs}/adversarial/bevformer_r50_epoch16/`.
+- Purifier weights:
+  `logs/sanitization/flowpure/cosine/FlowVelocityUNet/best/pid704246_20261115-145626.pt`.
+  SHA256: `91e2e23c49fca67eb5c5341431d2499a387ccdc8fa3ae41b0516c324a465b636`.
+- Combined comparison:
+  `outputs/sanitization/flowpure/cosine/cosine-continuous-sigma-comparison-20261119-012346.json`.
 
-Retain the original defaults as configurable alternatives. The initial subset
-protocol selects 200 complete official training scenes with a fixed seed and
-splits them 180/20, leaving official validation untouched when practical. The
-completed detector instead monitored all 150 official validation scenes. Their
-30-development/120-evaluation partition is held out from sanitizer development,
-not an untouched detector test set. Freeze that scene manifest before tuning;
-tune attack and sanitizer settings only on development data. Preserve complete
-chronological scenes, fixed smoke subsets and seeds; check overlap before using
-nuScenes-mini.
+Preserve complete chronological scenes and the frozen official scene partition.
+Do not thin temporal sequences or silently substitute another dataset split.
 
 ## Implementation Ownership
 
-Implement the core model, loss, training and attacks locally. Do not copy or wrap
-BEVFormer/MMDetection3D/MMCV/OpenMMLab as the primary model. Allowed infrastructure
-includes `nuscenes-devkit` for metadata/splits/evaluation, explicitly recorded
-torchvision/pretrained weights, and SciPy assignment with local matching costs.
-Prefer transparent PyTorch operations; optimize kernels only after correctness
-and numerical agreement are established.
+Implement model, loss, training and attacks locally. Do not wrap BEVFormer,
+MMDetection3D, MMCV or OpenMMLab as the primary model. Allowed infrastructure:
+nuScenes devkit for metadata/evaluation, explicitly recorded pretrained weights,
+and SciPy assignment with local matching costs. Prefer transparent PyTorch
+operations; require numerical agreement before introducing optimized kernels.
 
-Keep all model files directly in `src/models/`, without backbone/neck/head
-subdirectories. `BEVEncoder` and `BEVFormer` share `bevformer.py`. Reuse existing
-geometry, transforms, matching, losses, metrics and renderers. Responsibilities:
+Keep model files directly in `src/models/`; `BEVEncoder` and `BEVFormer` share
+`bevformer.py`. Reuse existing components rather than parallel implementations:
 
 | Location | Responsibility |
 | --- | --- |
-| `src/utils/data/` | nuScenes samples, splits, preprocessing, saved adversarial inputs |
-| `src/utils/geometry/` | Coordinate frames, projection, BEV conversion and ego-motion alignment |
-| `src/models/` | ResNet, image encoder/FPN, attention, BEVFormer/head and `flowpure.py` |
-| `src/loss/` | Hungarian costs/assignment and detection losses |
-| `src/configs/` | Validated data/model/train/attack/sanitizer settings |
-| `src/engine/trainer.py` | Generic device/DDP, loaders, optimizer/scheduler, callbacks, logs/checkpoints |
-| `src/engine/bevformer_trainer.py` | Detection batches, temporal training, precision, accumulation, validation |
+| `src/utils/data/`, `src/utils/geometry/` | Samples, splits, preprocessing, saved inputs, coordinate transforms |
+| `src/models/`, `src/loss/`, `src/configs/` | Detector/purifier, objectives, validated settings |
+| `src/engine/trainer.py` | Generic device/DDP, loader/transfer hooks, optimizer/scheduler, callbacks, logging/checkpoints |
+| `src/engine/bevformer_trainer.py` | Detection-specific temporal training, precision, accumulation and validation |
 | `src/engine/temporal.py` | Explicit candidate evaluation and state commitment |
-| `src/engine/adversarial*.py` | Frozen identity, PGD generation/replay, development workflows/reporting |
-| `src/engine/observation_processing.py` | Sanitizer interface and identity adapter |
-| `src/engine/flowpure*.py` | Purifier training, runtime and evaluation |
-| `src/engine/evaluator.py` | Shared checkpoint/data setup, detection evaluation and video exports |
-| `src/attacks/` | PGD projection/restarts and final-decoder objectives |
-| `src/utils/metrics.py`, `checkpointing.py`, `viz/` | Shared metrics, persistence and visualization |
-| `scripts/` | Execution-only CLI entry points with explicit `parse_args()` / `main(...)` structure |
+| `src/engine/adversarial*.py`, `src/attacks/` | Frozen identity, classification PGD, generation/replay/reporting |
+| `src/engine/observation_processing.py`, `src/engine/flowpure*.py` | Sanitizer boundary, identity adapter, purifier training/runtime/evaluation |
+| `src/engine/evaluator.py`, `src/utils/metrics.py`, `checkpointing.py`, `viz/` | Shared evaluation, metrics, persistence and rendering |
+| `scripts/` | Execution-only CLI entry points with `parse_args()` and explicit `main(...)` |
 
-Entrypoints include `build_manifest.py`, `train.py`, `evaluate.py`,
-`generate_adversarial.py`, `evaluate_robustness.py`, `train_flowpure.py` and
-`report_flowpure.py`. Reusable data, geometry, loss and model logic belongs in
-`src/`, not scripts. Keep configuration, loss, training and data concerns separate.
+Keep reusable logic in `src/`, not scripts. Do not add LiDAR as a baseline model
+input or introduce map segmentation as part of this completed detection study.
 
-## Data and Geometry Contracts
+## Data, Geometry, Model and Loss Contracts
 
-- Use nuScenes v1.0 trainval annotated keyframes. Obtain sensor files from the
-  annotated `sample` record; follow annotated samples for history, not arbitrary
-  `sample_data.prev/next` chains into uninstalled non-keyframe sweeps. Fail loudly
-  on missing required camera or `LIDAR_TOP` files.
-- Each sample contains six synchronized RGB images, intrinsics/extrinsics, ego
-  pose, annotations, current LiDAR path/token, and up to three earlier samples
-  with poses and valid-history masks. Never cross scene boundaries or thin the
-  dataset by dropping every few keyframes.
-- Batches carry `images`, `camera_intrinsics`, `camera_extrinsics`, `ego_poses`,
-  `history_valid_mask`, `targets`, `sample_tokens` and `scene_tokens`. Images use
-  `[B, T, N_camera, 3, H, W]`, with `T <= 4` and six cameras. Targets retain variable
-  object counts in lists/dictionaries; do not pad them for the generic trainer.
-- Exclude annotations with zero combined LiDAR/radar points; retain radar-only
-  boxes and a configuration switch for historical target comparisons. Sensor
-  counts filter labels only, not model inputs.
-- Resize deterministically with matching intrinsic scaling: for
-  `sx=new_width/old_width`, `sy=new_height/old_height`, use
-  `fx'=sx*fx`, `cx'=sx*cx`, `fy'=sy*fy`, `cy'=sy*cy`. Preserve this direct-scaling
-  geometry for the frozen experiment; the AUD-006 pixel-center correction was
-  declined. Do not silently alter preprocessing numerics.
-- State every geometry tensor's coordinate frame. Keep camera, LiDAR, ego,
-  global, BEV grid and normalized sampling coordinates distinct. Verify known
-  points through sensor → ego → global → current ego → camera, including round
-  trips, positive depth and image bounds, before changing spatial attention.
+- Use nuScenes trainval annotated keyframes and all six synchronized cameras.
+  Obtain sensor paths from annotated samples; build history through prior samples
+  within the same scene, never arbitrary sensor sweeps. Fail on missing required
+  camera or `LIDAR_TOP` files. LiDAR remains auxiliary metadata.
+- Images use `[B, T, N_camera, 3, H, W]`, `T <= 4`, with intrinsics/extrinsics,
+  ego poses, history masks, current annotations and sample/scene tokens. Preserve
+  variable target counts as lists/dictionaries and CPU metadata during transfer.
+- Exclude boxes with zero combined LiDAR/radar points and retain radar-only boxes.
+  Sensor counts filter labels, not model inputs.
+- Preserve deterministic direct intrinsic scaling: `fx/cx` by width ratio and
+  `fy/cy` by height ratio. Do not introduce pixel-center corrections into the
+  frozen experiment. Keep camera/LiDAR/ego/global/BEV/sampling frames explicit.
+- Share one backbone across cameras. FPN levels share a width and return
+  `List[Tensor]` shaped `[B, N_camera, C, H_level, W_level]`. Preserve multiscale
+  features and record scratch/pretrained initialization and frozen BatchNorm policy.
+- Project four configurable pillar heights at each learned BEV grid cell into
+  cameras; aggregate positive-depth, in-image hits over views, heights, levels,
+  heads and offsets. Use differentiable `grid_sample` with explicit coordinates,
+  masks and chunk equivalence. Chunk size controls memory, not architecture.
+- Encoder order remains temporal attention → residual/normalization → spatial
+  attention → residual/normalization → FFN → residual/normalization. Preserve
+  temporal attention; do not replace spatial attention with global attention.
+- Keep DETR queries, decoder depth and heads configurable. Query initialization
+  std is 1.0; pretrained prediction branches have two hidden layers. Keep class,
+  center, dimensions and yaw conventions consistent through encoding, matching,
+  losses and decoding. Velocity/attributes are unavailable for the frozen model.
+- Use one-to-one assignment, sigmoid focal classification and L1 box regression,
+  with separately configured matching costs and loss weights (2.0 classification
+  / 0.25 box). Preserve the saved encoding and metric-center
+  objective; do not change regression units when reading normalized targets.
+  Return named loss components and handle valid empty-ground-truth frames.
+- Reject nonfinite values, invalid dimensions/classes and incompatible shapes.
+  A changed head, geometry, filtering or architecture defines a new experiment.
 
-## Model and Loss Contracts
+## Temporal Execution, Training and Persistence
 
-- Share one backbone across all cameras; camera views may be flattened into the
-  batch and restored afterward. Expose intermediate features for a common-width
-  FPN returning `List[Tensor]`, each `[B, N_camera, C, H_level, W_level]`. Preserve
-  multi-scale features; do not introduce deformable backbone convolutions as the
-  baseline. Record scratch versus pretrained initialization explicitly.
-- Learn the BEV query grid. At each metric cell center, project a pillar of four
-  configurable reference heights (initial range `[-5, 3]` m) into each camera.
-  Aggregate only positive-depth, in-image hits across cameras, heights, levels,
-  heads and local sampling offsets into one feature vector per BEV query.
-- Use differentiable `grid_sample` sampling with trainable offsets/weights and
-  explicit normalized-coordinate conventions. Mask invalid projections before
-  aggregation. Support query chunks (e.g. 512/1,024), with chunked/unchunked
-  equivalence. Chunk size is a memory parameter, not learned architecture. Do not
-  substitute global attention for spatial cross-attention.
-- Encoder order: temporal self-attention → residual/normalization → spatial
-  cross-attention → residual/normalization → feed-forward → residual/normalization.
-  Keep depth configurable and temporal attention in the primary baseline.
-- Use a compact DETR-style head with configurable queries, decoder depth, width
-  and heads. Default object-query initialization has standard deviation 1.0.
-  The pretrained experiment uses two hidden layers in classification/regression
-  branches. Encode nuScenes classes and metric center, dimensions and yaw, plus
-  velocity only when supported. Keep the box representation consistent across
-  targets, matching, losses, decoding and nuScenes export.
-- Use one-to-one Hungarian assignment, sigmoid focal classification and L1
-  regression of normalized box parameters; velocity loss is optional. Configure
-  matching costs separately from loss weights and record both. Starting loss
-  weights are classification 2.0 and box L1 0.25. Return named components such as
-  `loss`, `loss_cls`, `loss_bbox` and optional `loss_velocity`.
-- Handle valid empty-ground-truth frames. Reject NaN/Inf targets, invalid box
-  dimensions/classes, unsupported empty tensors and inconsistent batch/query
-  shapes. A different head, such as CenterPoint, defines a new model variant.
+Training rebuilds historical BEV under `torch.no_grad()` and differentiates only
+through the current frame. Align previous BEV into current ego coordinates.
+Without history, use current query features. Keep previous/current BEV explicit.
+Chronological inference carries state within a scene and resets per evaluation,
+scene boundary and sample-chain gap; reject non-increasing timestamps and scene
+revisits. Window validation is an explicitly labeled overfit diagnostic.
 
-## Temporal, Training and Reproducibility Contracts
+Preserve the generic `Trainer` API and small loader/device-transfer hooks;
+`model_module` is the canonical unwrapped accessor. `BEVFormerTrainer(Trainer)`
+uses dictionary batches, recursive tensor transfer and detection evaluation.
+Matching, target encoding, geometry and metric formulas stay in their own modules.
+Do not force detections into generic fixed-array classification evaluation.
 
-### Temporal execution
+Separate micro-batches from successful optimizer updates. Normalize accumulated
+loss, handle final partial windows, zero gradients at window boundaries, and
+unscale before clipping. Update-based logging, checkpoints and schedules use
+successful optimizer steps. Preserve scheduler intervals `optimizer_step`,
+`epoch`, `validation`; plateau scheduling belongs to validation. Ordinary cosine
+schedules must not advance just because validation ran or AMP skipped an update.
 
-Training recurrently rebuilds up to three historical BEVs under `torch.no_grad()`
-and differentiates only through the current frame and detection loss. Isolate
-this path in a helper; retain historical autograd graphs only for an explicitly
-different experiment. Align the prior BEV into current ego coordinates, testing
-translation and yaw separately. Without history, use current query features.
+Use autocast FP16/BF16 where supported, not `model.half()`. Geometry, projection,
+normalized sample/warp coordinates and matching costs remain FP32. CUDA FP16
+uses GradScaler; save/restore it. Accumulate metrics in Python floats or FP32/FP64.
+The pretrained detector recipe uses AdamW, backbone LR multiplier 0.1,
+500-update warmup from one third of base LR, then cosine decay to ratio 0.001.
+Preserve the resolved horizon on resume. Cache weights in `logs/pretrained` with
+architecture, identifier and SHA256; freeze BatchNorm running statistics while
+keeping affine parameters trainable.
 
-Keep previous BEV input and current BEV output explicit. Validation/inference is
-chronological single-frame execution carrying state within a scene. Reset on
-each evaluation pass, scene boundary and sample-chain gap; reject repeated or
-decreasing timestamps and scene revisits. Window validation is an explicitly
-labeled overfit diagnostic. Architecture, target-filter or evaluation-protocol
-changes require a fresh experiment, not silent checkpoint resume.
+Keep console logs compact and detailed diagnostics on disk. Persist model/data,
+optimizer/scheduler, precision, accumulation/clipping, seeds, manifests and source
+provenance. Retain best weights and bounded resumable state, including optimizer,
+scheduler, scaler, successful steps and supported mid-epoch position/metrics.
+Resume must not depend on notebook variables. Measure memory on the actual device;
+resolve tiny-set, geometry, gradient and AMP failures before any new large run.
 
-### Generic and detector trainers
+## Attack, Sanitizer and Reporting Contracts
 
-Preserve the generic `Trainer` API/default behavior. It owns device/DDP setup,
-configuration resolution, optimizer/scheduler/callback construction, run paths,
-CSV logging, best-model selection and checkpoint management. Use small protected
-hooks rather than copying it or adding detector-specific matching/geometry.
-Keep `_build_dataloader(...)`, `_move_batch_to_device(...)` and `model_module`
-as the loader, transfer and canonical unwrapped-model extension points.
+Use the completed classification PGD corpus and fixed checkpoint for the paired
+comparison. The camera-attack reference is Xie et al., *On the Adversarial
+Robustness of Camera-based 3D Object Detection* (see README references); this
+project is a documented adaptation. Attack resized RGB before normalization in
+`[0, 1]` units. Preserve labels, identities, calibration, poses and LiDAR.
+The primary corpus attacks CAM_FRONT only and preserves all other camera inputs.
+The threat model is annotation-assisted and digital.
 
-`BEVFormerTrainer(Trainer)` uses `bevformer_collate_fn`, dictionary batches,
-recursive tensor transfer (tokens/paths stay on CPU), temporal forward, AMP,
-accumulation/clipping and detection validation. Matching, target encoding,
-decoding and metric formulas remain in their owning modules. Evaluation decodes
-metric boxes, selects confidence, converts nuScenes coordinates/results and
-collects by sample token; do not reuse generic classification postprocessing or
-concatenate variable detections into a fixed NumPy target array.
+Optimize final-decoder sigmoid focal classification with local nondifferentiable
+assignment. Freeze detector parameters and BatchNorm, hold prior BEV detached,
+use image-only `torch.autograd.grad`, sign ascent and projection to both RGB and
+Linf bounds. Preserve unselected cameras exactly and detach between iterations.
+Select the highest-objective evaluated candidate, including clean input.
+Use `decoder_gradient_policy='full'` for current-frame reference derivatives.
 
-Separate physical `micro_step` from successful `optimizer_step`. Normalize loss
-for gradient accumulation, update at full or final partial windows, and zero
-gradients before a window and after its update, never after each micro-batch.
-Use optimizer updates for update-based logs, validation/checkpoints and schedules.
-Support scheduler intervals `optimizer_step`, `epoch` and `validation`;
-`ReduceLROnPlateau` belongs to validation, while ordinary cosine/step schedules
-must not advance merely because validation occurred.
+Candidates never commit temporal state. Commit only the selected observation,
+start fresh perturbations next frame, and preserve causal attacked history.
+No future frames or history gradients. Record unsuccessful, empty-target and
+nonfinite statuses; never drop scheduled failures from coverage.
 
-### Precision and optimization
+Compare clean, PGD, sanitized PGD and sanitized clean using identical checkpoint,
+frames/order, targets, decoding and metrics. Every arm owns and commits its own
+processed history. Sanitizers must not access clean references, annotations,
+attack masks or target identities. Keep sanitization outside detector training,
+and preserve the identity adapter and explicit memory-update decision.
 
-- Support `fp32`, `fp16` and supported `bf16`; use `torch.autocast`, not wholesale
-  `model.half()`. Backbone/FPN, linear/attention/BEV and decoder/head operations
-  may use autocast while parameters/optimizer state retain normal precision.
-- Always construct intrinsics, extrinsics, poses, quaternions/rotations, metric
-  references, transforms, perspective divisions, normalized sampling positions
-  and BEV warp grids in FP32. Features sampled there may use mixed precision.
-  Cast predictions and non-differentiable Hungarian costs to FP32 for matching.
-  Accumulate logs/metrics in Python floats or FP32/FP64, not FP16 reductions.
-- CUDA FP16 uses `torch.amp.GradScaler`: scale normalized loss before backward,
-  unscale before clipping, then `scaler.step()` and `scaler.update()`. Disable
-  scaling for FP32 and normally BF16. Save/restore scaler state.
-- Laptop defaults target a 16 GB RTX 4090: physical batch one, FP16 AMP,
-  accumulation and clipping, conservative Windows workers, pinned transfers
-  where useful, bounded checkpoint retention and measured peak CUDA memory.
-  Start pretrained experiments with accumulation eight until memory is measured.
-- Detector optimization starts with AdamW and an explicit schedule. Establish LR
-  stability for the actual architecture/effective batch. The pretrained recipe
-  uses backbone LR multiplier 0.1, 500 successful-update linear warmup from one
-  third of base LR, then cosine decay to ratio 0.001. Preserve the resolved
-  horizon and advance only on successful updates.
-- Cache selected pretrained weights in `logs/pretrained`; record architecture,
-  weight identifier (e.g. `IMAGENET1K_V1`) and SHA256. Freeze pretrained BatchNorm
-  running statistics while retaining trainable affine parameters.
+The completed Gaussian flow recipe uses `x0=x1+0.3*z`,
+`xt=(1-t)*x0+t*x1`, uniform time and MSE toward `x1-x0`.
+Inference processes all six cameras with `y+sigma*z` at
+`t=1-sigma/sigma_max`, ten Euler intervals to 1, final-only RGB clamping,
+camera batch four, and FP32/TF32-off purifier execution. Sigma is noise standard
+deviation, not variance or attack strength. Pair sample/camera/seed-keyed noise
+across purified arms, with independent processed histories.
 
-Before a new large detector run, escalate from one-batch forward/backward to
-overfitting 1–4 samples, one short scene, approximately ten scenes, then the
-declared full subset. Resolve unexplained loss/geometry/memory/decoding failures
-before proceeding. Compare deterministic FP32/mixed-precision forward values,
-finite losses and FP32 geometry, run an AMP backward check, and measure peak
-allocated/reserved CUDA memory.
+Report local prepared-box mAP/per-class AP, mATE/mASE/mAOE, target survival and
+coverage, clean cost/recovery, timing/memory and achieved perturbation budget.
+Keep display thresholds separate from metric decoding. Define denominators;
+recovery is unavailable when attack degradation is zero. NDS/mAVE/mAAE and official
+metric parity are unavailable; never fabricate components. Purifier-seed variation
+is not scene-level uncertainty. Saved bare-detector attacks establish recovery,
+not adaptive, physical, certified or cross-attack robustness or PGD convergence.
 
-### Logging and checkpoints
+The evaluated scope is continuous CAM_FRONT classification PGD and Gaussian
+FlowPure. Adaptive PGD/EOT is excluded by user request. Additional studies require
+an explicit request; preserve existing run artifacts and their recorded protocols.
 
-Log total/component losses, gradient norm, LR, validation metrics, precision,
-effective batch, timing and peak memory. Persist model/data/optimizer/scheduler
-configuration, interval/horizon, normalization, resolution, BEV range/grid,
-FPN/encoder/head dimensions, initialization, precision, clipping/accumulation,
-seeds and scene manifests. Keep best validation weights and bounded resumable
-checkpoints with optimizer, scheduler, scaler and update state. Supported
-mid-epoch resume also preserves micro-batch position and accumulated metrics.
-Resume must not depend on hidden notebook state.
+Keep nuScenes immutable. Store reusable attack settings in `configs/adversarial`,
+FP32 selected-camera deltas/manifests/records in `data/adversarial`, run state in
+`logs/adversarial`, and comparison metrics/media in `outputs/adversarial`.
+Purifier state/results use `{logs,outputs}/sanitization/flowpure/`. Retain small
+provenance records; do not treat JPEG/video as canonical adversarial data.
+Record hashes, tokens, predecessors, policy, seed, selected candidate and status.
+Use atomic writes, duplicate rejection, deterministic scene-boundary resume and
+one complete scene per worker. Preserve serialized prediction/budget equivalence.
 
-## Adversarial Generation and Sanitization Contracts
+## Maintenance Checks
 
-Reference: Xie et al., *On the Adversarial Robustness of Camera-based 3D Object
-Detection*, [Sections 4–5](https://arxiv.org/pdf/2301.10766). This is a documented
-adaptation, not an exact reproduction; its localization findings do not establish
-robustness of this detector. Patch/localization attacks are retired and removed.
-Classification PGD is the supported attack; ordinary localization metrics remain.
-
-### Frozen identity and threat model
-
-Use `pgd-continuous-evaluation-20261103-213437` as the primary corpus: 120 scenes /
-4,814 frames, CAM_FRONT, RGB Linf epsilon `5/255`, step `0.5/255`, 80 updates, one
-uniform random start, seed 42, FP32, full current-frame decoder gradients,
-continuous adversarial history and zero clean warmup. Generation and independent
-replay are complete; reuse saved attacks. Keep checkpoint SHA256 and model/data
-contract fixed across all arms; never resolve a moving latest checkpoint.
-Changing weights requires a new experiment and regenerated or explicitly labeled
-transferred attacks. Preserve historical saved schemas and mixed provenance.
-
-The attacker knows detector architecture/weights, preprocessing, calibration,
-annotations and preceding observations. Modify RGB after deterministic resize
-and before normalization, with budgets in `[0, 1]` RGB units. Keep labels,
-identities, timestamps, calibration, poses and LiDAR unchanged. This is an
-annotation-assisted digital attack, not demonstrated physical-world robustness.
-
-Camera support is explicit: primary CAM_FRONT, optional six-camera joint stress
-setting or recorded subsets. Joint attacks use one fused 3D objective and
-independent perturbations per selected camera. Overlapping views share one 3D
-annotation; gradients may affect several images. Never multiply the per-pixel
-budget by camera count, silently choose the worst camera, or claim independent
-view perturbations describe a consistent physical surface.
-
-### Pixel PGD and temporal memory
-
-Use untargeted projected gradient ascent on final-decoder sigmoid focal
-classification with local Hungarian matching. Do not substitute softmax, sum
-intermediate decoder losses by default, or differentiate through no-gradient
-prediction decoding. For each candidate:
-
-1. Forward raw outputs with preceding BEV held fixed and detached.
-2. Compute assignment without gradients; evaluate the differentiable objective.
-3. Obtain image-only gradients with `torch.autograd.grad`.
-4. Apply sign ascent; project to both the Linf ball and RGB bounds, preserving
-   unselected cameras exactly. Detach the updated input before the next iteration.
-
-Select the highest-objective evaluated candidate across iterations/restarts,
-including clean input. Freeze detector parameters and BatchNorm statistics in
-evaluation mode; do not use an optimizer to update weights. Explicitly select
-`decoder_gradient_policy='full'` for corrected current-frame reference
-derivatives. Retain `detached` only for historical compatibility, and change run
-identity when changing policy. Previous BEV always remains detached here.
-
-Initial configurable PGD defaults (20 iterations, step `1/255`, epsilon `5/255`,
-one restart, FP32) differ from the frozen 80-update corpus. Historical development
-planning compared budgets 1/2/5/8 per 255, 10/20/50 iterations and one/three
-restarts. Establish strength and replay equivalence on development data before
-new full generation; finite-budget PGD is not proof of worst-case robustness.
-Include bounded random noise controls, and record empty-target, ineffective and
-nonfinite-failure statuses. Retain scheduled unsuccessful attacks in coverage;
-fail or mark incomplete runs rather than dropping numerical failures.
-
-Separate obtaining history, evaluating candidates and committing state. Do not
-repeatedly call a no-gradient state-committing inference helper for optimization.
-Candidates never mutate persistent memory; commit only the selected observation,
-start fresh perturbations at the next timestamp and carry causal consequences
-through BEV. No history gradients or future-frame access. Preserve scene/gap
-resets, timestamp checks and explicit warmup/attack intervals.
-
-- Continuous: attack every scheduled frame and commit attacked history; this is
-  the active corpus protocol.
-- Isolated-frame: optimize against and commit clean chronological history; retain
-  as a counterfactual historical diagnostic only. Never relabel its perturbations
-  or continuous replay of them as continuous attack generation.
-- Burst: predetermined attacked interval surrounded by clean observations;
-  recovery studies require separately approved development-frozen schedules.
-
-### Four-arm comparison and purifier boundary
-
-Evaluate clean → detector, saved PGD → detector, saved PGD → sanitizer → detector,
-and clean → sanitizer → detector with identical checkpoint, samples/order,
-filters, decoding and metrics. Each arm owns independent temporal state and
-commits its own processed observations. Sanitized history cannot borrow clean
-or attacked BEV. Preserve historical isolated clean-history comparisons under
-their original labels. Reuse the same saved adversarial inputs across purifiers.
-
-Keep sanitization outside detector training. Its interface may consume current
-images, calibration, prior state and inference-available auxiliary sensors;
-record any LiDAR use. Expose current/prior BEV, detections/features and auxiliary
-paths as needed. Return processed observations, diagnostics and an explicit
-memory-update decision. Do not hard-code a future trust coefficient `tau` into
-training. Preserve the exact identity adapter and its input/prediction/state/
-metric equivalence tests. Never expose clean references, labels, attack masks or
-target identities to the deployed sanitizer.
-
-The selected purifier is Gaussian FlowPure with a compact U-Net velocity model;
-its frozen training/inference recipe is in TASKS and run snapshots. Sigma denotes
-Gaussian standard deviation, not variance or PGD strength. Sigma 0.025 remains
-development-selected; other held-out sigmas do not retroactively change selection.
-Use paired, sample/camera/seed-keyed noise and independent processed histories.
-
-Saved attacks target the bare detector. Report recovery against those attacks,
-not adaptive defended robustness. Adaptive PGD/EOT is skipped by user request;
-do not implement or schedule it without a new explicit request. Adaptive claims
-would require attacking the full defended pipeline. Deterministic PGD-trained
-purifiers, patch/localization work, burst recovery, native-resolution attacks,
-joint sequence backpropagation and further architecture searches are unscheduled
-or retired; do not revive them through historical plans.
-
-### Metrics and artifacts
-
-Report mAP/per-class AP, mATE/mASE/mAOE, detection coverage/target survival,
-absolute/relative degradation, recovery, benign cost, runtime/memory and achieved
-budget/attack coverage. Define denominators; recovery is unavailable when attack
-degradation is zero. Recompute clean metrics on the exact paired subset. Keep
-visualization confidence thresholds separate from metric decoding. Prefer
-official nuScenes evaluation when applicable; label local prepared-box diagnostics
-accurately. NDS/mAVE/mAAE are unavailable for this checkpoint: do not fabricate
-velocity/attributes or call a reduced score NDS. Purifier-seed variation does not
-establish scene-level uncertainty or certified/cross-attack robustness.
-
-Keep nuScenes immutable and use these repository-relative artifact roots:
-
-| Root | Contents |
-| --- | --- |
-| `configs/adversarial/` | Reusable `pgd.yaml` and `scenes.json` |
-| `data/adversarial/<experiment>/<attack_id>/` | `manifest.json`, `records.jsonl`, `perturbations/<scene_token>/<sample_token>.npz` |
-| `logs/adversarial/<experiment>/<run_id>/` | Resolved config, environment, source provenance and generation records |
-| `outputs/adversarial/<experiment>/<run_id>/` | Metrics, replay certificates, per-class tables, predictions, figures and videos |
-| `{logs,outputs}/sanitization/flowpure/` | Corresponding purifier run state and inspection results |
-
-Store FP32 deltas for attacked cameras only; other deltas are implicit zeros.
-Reconstruct against deterministic resized clean inputs and verify bounds and
-prediction equivalence after serialization. JPEG/video are not canonical attack
-artifacts. Record sample/camera tokens, image/checkpoint/preprocessing hashes,
-configuration/seed/objective/protocol, predecessors, selected iteration/restart,
-status and perturbation statistics. Retain small provenance/configuration records
-and keep large artifacts out of Git. Calibration manifests belong in
-`calibrations/`.
-
-Benchmark storage and FP32 input-gradient memory before scaling: an uncompressed
-450×800 RGB FP32 delta costs 4.32 MB per camera, 25.92 MB for six. Save selected
-candidates only, use atomic writes, resume at scene boundaries by deterministic
-regeneration, and reject duplicate records. Use one scene per worker and
-distribute complete scenes across GPUs without DDP gradient synchronization.
-
-## Phase Map and Verification
-
-The original implementation order remains the dependency map, not a fresh queue:
-
-| Phases | Scope and disposition |
-| --- | --- |
-| 1–3 | Data/splits/geometry → backbone/FPN → spatial BEV; implemented |
-| 4–5 | Temporal BEV → detection head/matching/loss; implemented |
-| 6–8 | Trainer/AMP/checkpoints → evaluation/diagnostics → detector training; completed with the larger frozen run |
-| 9–10 | Frozen identity/partitions → classification PGD and replay; completed, historical isolated results retained |
-| 11 | Patch/localization attacks; retired and removed |
-| 12 | Continuous classification PGD and independent replay; completed, burst study deferred |
-| 13 | Identity/real sanitizer → four-arm non-adaptive evaluation; scoped work complete, adaptive work skipped |
-
-Keep the detached-gradient isolated corpus
-`pgd-primary-phase10-20261011-evaluation` and corrected-gradient isolated corpus
-`pgd-full-gradient-evaluation-20261024` under their recorded protocols. Their
-`metrics.json` and `replay_verification.json` in the corresponding output roots
-are authoritative; TASKS maps retained artifacts. AUD-001–005/RGB-range fixes
-remain verified, AUD-006 was declined, and official metric parity/finite-budget
-attack sufficiency remain documented limitations.
-
-Preserve regression coverage for these behaviors when changing implementation:
-
-- Data/geometry: deterministic disjoint splits, keyframe-only loading, six-camera
-  synchronization/history boundaries, intrinsic scaling, frame round trips,
-  reference projection and metric/grid conversion.
-- Model/loss: FPN shapes, deformable identity and chunk equivalence, spatial
-  gradients, translation/yaw alignment, first-frame behavior, no-gradient
-  history, head shapes, matching edge cases, empty targets and box round trips.
-- Training: base API compatibility, variable-target collation/recursive transfer,
-  FP32/AMP agreement and backward, FP32 geometry/matching, scaler modes,
-  accumulation counts/normalization, clipping after unscale, scheduler intervals,
-  component logging and deterministic checkpoint resume including scaler/steps.
-- Attacks/replay: zero-budget identity, finite input gradients with unchanged
-  parameters/buffers, RGB/Linf bounds and unchanged cameras, failure statuses,
-  non-mutating candidates/single commit, temporal protocols/resets, serialization
-  prediction/budget parity, provenance rejection and duplicate-free resume.
-- Sanitization/reporting: identity inputs/predictions/state/metrics, independent
-  arm history and identical sample sets, inference input isolation, separate
-  display/metric thresholds, zero denominators and missing NDS components.
-- Integration/visualization: CPU CLI paths, synchronized camera/BEV panels,
-  projected reference points, GT/prediction boxes and before/after ego alignment.
-  Geometry visualizations are correctness tools, not optional presentation work.
-
-Before any new large training run, overfit a tiny set with finite losses and
-plausible boxes. Run pytest from the repository root with `PYTHONPATH=.`; on
-PowerShell use `$env:PYTHONPATH='.'; pytest tests/test_file.py`.
+Preserve regression coverage for geometry and intrinsic scaling; synchronized
+keyframe-only history; FPN/deformable shapes, gradients and chunk equivalence;
+translation/yaw alignment; matching/empty targets; AMP, accumulation, scheduler
+and checkpoint resume; candidate isolation and single state commitment; RGB/Linf
+bounds; replay provenance; independent sanitizer histories; and paired metrics.
+Keep CPU CLI and visualization coverage. Use real samples where feasible and
+small synthetic cases for edge conditions. Test changes at their affected scope;
+completed experiments need not be rerun for documentation edits.
 
 ---
 
@@ -676,9 +468,8 @@ ReturnType
 
 ### File organization
 
-- Read `TASKS.md` at the start of every work session alongside this file. Maintain
-  phase sub-plans, current status, and next actions there as work progresses;
-  keep detailed measurements in experiment artifacts.
+- Read this file and the README at the start of every work session. Keep
+  detailed measurements and experimental identities in their saved artifacts.
 - After every work session, include a list of all files edited or added in the
   final response, alongside the usual summary and verification results.
 - Update `AGENTS.md` for durable conventions, contracts, or plan changes, and

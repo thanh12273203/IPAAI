@@ -49,8 +49,7 @@ and training loop are implemented in this repository.
 
 <p align="center"><strong>One scene. Six cameras. A shared bird’s-eye view.</strong><br>
 Clean observations with predicted 3D boxes · scene-0013 · 20 seconds at 2 fps<br>
-<a href="outputs/demo/scene-0013-clean-bev-six-camera.mp4">
-▶ Open the full-resolution MP4</a></p>
+<a href="outputs/demo/scene-0013-clean-bev-six-camera.mp4"></a></p>
 
 The left BEV panel is square and matches the height of the camera grid. Camera
 rows are front-left / front / front-right and back-right / back / back-left.
@@ -146,32 +145,43 @@ width="100%"></a></td>
 This is a **BEVFormer-style research baseline**, not an exact reproduction of the
 published architecture or leaderboard result. Infrastructure uses PyTorch, SciPy
 and the nuScenes devkit; the primary detector does not wrap OpenMMLab models.
-Patch/localization attacks are retired. Adaptive PGD/EOT is outside the current
-scope. See [TASKS.md](TASKS.md) for status and preserved experimental identities.
+The completed comparison uses classification PGD and non-adaptive sanitizer
+evaluation. Its frozen configuration is documented below.
 
 ## Model and configuration
 
 ### BEV perception
 
-<!-- MANIM_BEV: Replace this placeholder with the BEV image or GIF. -->
+<p align="center">
+<img src="outputs/demo/readme/manim/bevformer.svg"
+alt="BEVFormer-Lite: six cameras, temporal BEV encoder, and 3D detection head" width="100%">
+</p>
 
-> Space reserved for the Manim visual of six-camera BEV perception and
-> temporal memory.
+Six encoder and six decoder layers, matching the frozen checkpoint. Camera
+placements in this top-down schematic differ from a first-person camera
+montage.
 
 ### U-Net flow model
 
-<!-- MANIM_UNET: Replace this placeholder with the U-Net image or GIF. -->
+<p align="center">
+<img src="outputs/demo/readme/manim/unet.svg"
+alt="Compact time-conditioned U-Net with skip concatenations and a residual block" width="100%">
+</p>
 
-> Space reserved for the Manim visual of the U-Net velocity model.
+Channel counts and spatial dimensions match the compact velocity model.
+Feature-map textures and the number of drawn planes are illustrative.
 
 ### How purification works
 
-<!-- MANIM_PURIFICATION:
-Replace this placeholder with the purification visual.
--->
+<p align="center">
+<img src="outputs/demo/readme/manim/purification.svg"
+alt="Observed image, Gaussian noise, velocity integration, and detection" width="100%">
+</p>
 
-> Space reserved for the Manim visual of Gaussian perturbation and flow
-> integration back toward clean images.
+Illustrative transport with seeded bounded perturbation and Gaussian noise
+(sigma 0.05), matching the presentation setting; this is not a recorded purifier
+trajectory. Training still uses sigma_max 0.3. The final panel shows saved
+detector output. The development-selection record in the results above is unchanged.
 
 ### Detector configuration
 
@@ -197,8 +207,7 @@ The main terminal preset is [configs/train_BEVFormer.yaml](configs/train_BEVForm
 
 With two GPUs, effective batch size is 2. In general it is
 `batch_per_gpu × GPU_count × accumulation_steps`; learning rate is not scaled
-automatically. The smaller ResNet18/128-width defaults and the 180/20 scene manifest
-remain available. The notebooks declare their own settings and do not load the
+automatically. The notebooks declare their own settings and do not load the
 terminal YAML. Treat the chosen YAML or saved checkpoint contract as authoritative.
 
 ## Setup
@@ -268,26 +277,12 @@ data/
 └── maps/               # supplied map files
 ```
 
-The download helper prepares the smaller 180/20 manifest. For the main training
-preset, build the separate official split:
+Build the official 700/150 scene manifest required by the training preset:
 
 ```bash
 python -m scripts.build_manifest --dataroot data \
   --output configs/nuscenes_official_trainval/scenes.json --official-split
 ```
-
-For a smaller experiment:
-
-<details>
-<summary>Build the optional 180/20 scene subset</summary>
-
-```bash
-python -m scripts.build_manifest --dataroot data \
-  --output configs/bevformer_lite_180train_20val/scenes.json \
-  --subset-size 200 --validation-fraction 0.1 --seed 42
-```
-
-</details>
 
 Existing manifests are protected unless `--overwrite` is supplied. When selecting
 a different manifest, update the YAML split counts and experiment paths together.
@@ -397,18 +392,16 @@ FP32, full current-frame gradients and continuous adversarial history with zero
 clean warmup. Use `configs/adversarial/pgd_continuous_evaluation.yaml`
 and the matching data/output run directories as the primary references.
 Reuse the verified attacks and frozen detector for paired sanitizer comparisons.
-See [TASKS.md](TASKS.md) for completed work and artifact identities.
-Isolated corpora and their reports remain historical diagnostics; active
-sanitizer evaluation uses continuous PGD only.
+Use the saved corpus manifests and run snapshots for experimental identities.
 
 <details>
-<summary><strong>Freeze a baseline, inspect PGD and generate a corpus</strong></summary>
+<summary><strong>Reproduce the frozen baseline and continuous PGD corpus</strong></summary>
 
 ### Freeze the baseline
 
 The current freezing utility specifically requires a completed epoch-16 full
 checkpoint trained with the official 700/150 split. This restriction is enforced
-in code; it is not yet an arbitrary-checkpoint robustness interface.
+in code; arbitrary checkpoints are not supported by this interface.
 
 ```python
 from src.engine import freeze_adversarial_experiment
@@ -428,43 +421,20 @@ used for detector validation, so they are held out from attack/sanitizer tuning,
 not an untouched detector test set. Local checkpoint/data artifacts must be supplied
 before the example adversarial configs can run on a fresh checkout.
 
-### Clean reference and pixel PGD
+### Continuous pixel PGD
 
-```bash
-python -m scripts.evaluate_robustness \
-  --config-path configs/adversarial/clean.yaml --subset smoke --device cuda:0
+The completed corpus maximizes final-decoder classification loss using 80 PGD
+updates and `decoder_gradient_policy: full`. It optimizes input pixels with the
+detector frozen and preceding attacked BEV held fixed. Use the saved perturbations
+for paired comparisons; regeneration does not retrain the detector.
 
-python -m scripts.generate_adversarial diagnostic \
-  --config-path configs/adversarial/pgd.yaml --device cuda:0
-
-python -m scripts.generate_adversarial sweep \
-  --config-path configs/adversarial/pgd_sweep.yaml --device cuda:0
-```
-
-PGD supports camera masks, Linf budgets, step sizes, restarts, and explicit seeds.
-For corrected current-frame decoder gradients, explicitly select
-`attack.decoder_gradient_policy: full` in PGD YAML. The default
-`detached` preserves historical experiments. Changing this policy requires a
-new attack run; it preserves clean forward values, detector weights and the
-fixed preceding temporal state. PGD optimizes input pixels, so regenerating
-attacks does not retrain the detector. The completed primary PGD corpus used
-80 iterations; the development YAML's 20-iteration baseline is a separate setting.
-Classification maximizes the final decoder classification loss. Full-scene
-generation supports isolated, continuous, and burst protocols through
-`PGDCorpusConfig`; generation/replay uses
-`scripts.generate_adversarial corpus` with a corpus YAML. Use the `replay`
-subcommand to verify an existing corpus, `report-phases` for attack/recovery
-metrics, and `report-repeats` for paired sweep variability. Each subcommand has
-its own `--help`; corpus/replay/phase commands require `--config-path`.
-
-The active plan reuses the verified continuous corpora. When new development
-coverage is explicitly needed, generate complete scenes and independently replay
-each worker shard using the frozen continuous settings:
+To reproduce generation and independent replay on complete evaluation scenes,
+use the frozen continuous configuration with a distinct output run name:
 
 ```bash
 python -m scripts.generate_adversarial parallel-corpus \
-  --config-path configs/adversarial/pgd_continuous_development_confirmation.yaml \
-  --devices cuda:0 cuda:1 --run-name pgd-continuous-development-new
+  --config-path configs/adversarial/pgd_continuous_evaluation.yaml \
+  --devices cuda:0 cuda:1 --run-name pgd-continuous-evaluation-reproduction
 ```
 
 Repeat with the same run name and `--resume` after interruption. Completed
@@ -494,7 +464,7 @@ metrics must match exactly; clean/noise/PGD predictions are also checked against
 saved records. Full replay compares all three reference arms with the original
 pooled metrics and binds its report to current source/configuration metadata.
 The processor receives only current RGB and calibration copies, without
-labels, attack annotations or clean reference images. This initial interface uses
+labels, attack annotations or clean reference images. The processor uses
 neither LiDAR nor previous-state input.
 
 The integrated Gaussian FlowPure sanitizer uses only inference-available camera
@@ -503,7 +473,7 @@ followed by Euler integration produces the processed RGB. Development settings
 are frozen before evaluating clean, attacked, sanitized-attacked and sanitized-clean
 arms on identical samples with the attack-generation checkpoint.
 
-Run a new full paired evaluation with the retained cosine checkpoint:
+Reproduce the paired evaluation with the frozen cosine checkpoint:
 
 ```bash
 python -m scripts.evaluate_robustness \
@@ -524,34 +494,8 @@ and sanitized-attacked arm owns its temporal memory and commits its own processe
 observation, resetting at scene boundaries and sample-chain gaps. PGD holds the
 preceding adversarial state fixed during current-frame optimization, then commits
 the selected frame; it does not differentiate through earlier frames or access
-future ones. Replaying isolated perturbations through attacked history is not
-equivalent to generating causal continuous attacks. Historical isolated videos
-and reports retain their original protocol labels.
-Saved bare-detector attacks measure non-adaptive recovery; adaptive robustness
-requires attacks against the full sanitizer-plus-detector pipeline.
-
-### Clean-versus-attacked prediction videos
-
-Run the selected detector on original and saved attacked observations with:
-
-```bash
-python -m scripts.evaluate --mode adversarial \
-  --corpus data/adversarial/bevformer_r50_epoch16/pgd-primary-phase10-20261011-evaluation \
-  --scenes scene-0012 scene-0013 \
-  --output-dir outputs/adversarial/bevformer_r50_epoch16/pgd-primary-phase10-20261011-evaluation/videos-new \
-  --device cuda:0 --score-threshold 0.3
-```
-
-The default weights come from the frozen training run's `best/` save. Supply
-`--weights-path` to choose another compatible bare state dictionary. The exporter
-records the weight hash and whether its tensors match the attack-generation
-checkpoint: different weights make this an attack-transfer comparison. Both
-panels use all six cameras for inference and display CAM_FRONT detections, with
-identical confidence filtering and isolated clean temporal history. Only MP4s
-and JSON provenance/predictions are saved. `--max-frames` limits a chronological
-prefix; `--fps` changes playback speed. Existing outputs are never overwritten.
-The default `--mode detection` provides the ground-truth/prediction comparison
-and square BEV-camera prediction layouts.
+future ones. Saved bare-detector attacks measure non-adaptive recovery, not
+robustness against attacks optimized through the sanitizer-plus-detector pipeline.
 
 ### Results and reference plots
 
@@ -562,7 +506,7 @@ clean cost, lost-mAP recovery, per-class changes and localization errors.
 
 The small JSON/CSV handoff is versioned with the figures. External presentation
 importers should read `final_report/statistics.json` (schema
-`flowpure_reference_figures_v1`), not parse prose in `TASKS.md`. Its `summary`
+`flowpure_reference_figures_v1`), rather than narrative status descriptions. Its `summary`
 contains the four mean rows, `replicates` the per-seed metrics/timings, `per_class`
 the per-class values, and `aggregate_metrics` the means and seed standard
 deviations. Baselines live in `identity.references`; `units` and `formulas`
@@ -605,10 +549,10 @@ and explicitly select the frozen checkpoint. The completed clean example is
 | mAP, mATE, mASE, mAOE | Local prepared-box detection diagnostics using nuScenes-style metrics |
 | NDS, mAVE, mAAE | Unavailable in the current baseline; velocity and attributes are not predicted |
 
-Official result conversion and full nuScenes scoring are not yet the primary
-reporting path. Do not compare these diagnostics directly with published
-BEVFormer leaderboard scores or treat missing NDS as zero. The configurable
-architecture and reduced defaults also differ from the published model.
+Reported scores use local prepared-box diagnostics; parity with official nuScenes
+evaluation is unverified. Do not compare them directly with published BEVFormer
+leaderboard scores or treat missing NDS as zero. The evaluated architecture also
+differs from the published model.
 
 ## Tests
 
@@ -659,3 +603,94 @@ artifacts belonging to an active workflow. Each CLI exposes additional options
 through `python -m scripts.SCRIPT_NAME --help`.
 Keep Python code in `scripts/` and `src/`, never under `logs/`. Record source
 revisions and hashes in run metadata rather than copying executable backups.
+
+## References
+
+### Papers
+
+[1] Zhiqi Li, Wenhai Wang, Hongyang Li, Enze Xie, Chonghao Sima, Tong Lu,
+Qiao Yu, and Jifeng Dai.
+[BEVFormer: Learning Bird's-Eye-View Representation from Multi-Camera Images via Spatiotemporal Transformers](https://arxiv.org/abs/2203.17270).
+In *European Conference on Computer Vision (ECCV)*, 2022.
+
+[2] Elias Collaert, Abel Rodríguez, Sander Joos, Lieven Desmet, and Vera Rimmer.
+[FlowPure: Continuous Normalizing Flows for Adversarial Purification](https://arxiv.org/abs/2505.13280v1).
+*arXiv preprint arXiv:2505.13280v1*, 2025.
+
+[3] Shaoyuan Xie, Zichao Li, Zeyu Wang, and Cihang Xie.
+[On the Adversarial Robustness of Camera-based 3D Object Detection](https://arxiv.org/abs/2301.10766).
+*Transactions on Machine Learning Research*, 2024.
+
+[4] Holger Caesar, Varun Bankiti, Alex H. Lang, Sourabh Vora,
+Venice Erin Liong, Qiang Xu, Anush Krishnan, Yu Pan, Giancarlo Baldan,
+and Oscar Beijbom.
+[nuScenes: A Multimodal Dataset for Autonomous Driving](https://arxiv.org/abs/1903.11027).
+In *Proceedings of the IEEE/CVF Conference on Computer Vision and Pattern
+Recognition (CVPR)*, pages 11621–11631, 2020.
+
+[5] Yaron Lipman, Ricky T. Q. Chen, Heli Ben-Hamu, Maximilian Nickel, and Matt Le.
+[Flow Matching for Generative Modeling](https://arxiv.org/abs/2210.02747).
+In *International Conference on Learning Representations (ICLR)*, 2023.
+
+[6] Alexander Tong, Kilian Fatras, Nikolay Malkin, Guillaume Huguet,
+Yanlei Zhang, Jarrid Rector-Brooks, Guy Wolf, and Yoshua Bengio.
+[Improving and Generalizing Flow-Based Generative Models with Minibatch Optimal Transport](https://arxiv.org/abs/2302.00482).
+*Transactions on Machine Learning Research*, 2024; first preprint, 2023.
+
+[7] Aleksander Madry, Aleksandar Makelov, Ludwig Schmidt, Dimitris Tsipras,
+and Adrian Vladu.
+[Towards Deep Learning Models Resistant to Adversarial Attacks](https://arxiv.org/abs/1706.06083).
+In *International Conference on Learning Representations (ICLR)*, 2018.
+
+[8] Xizhou Zhu, Weijie Su, Lewei Lu, Bin Li, Xiaogang Wang, and Jifeng Dai.
+[Deformable DETR: Deformable Transformers for End-to-End Object Detection](https://arxiv.org/abs/2010.04159).
+In *International Conference on Learning Representations (ICLR)*, 2021.
+
+[9] Nicolas Carion, Francisco Massa, Gabriel Synnaeve, Nicolas Usunier,
+Alexander Kirillov, and Sergey Zagoruyko.
+[End-to-End Object Detection with Transformers](https://arxiv.org/abs/2005.12872).
+In *European Conference on Computer Vision (ECCV)*, pages 213–229, 2020.
+
+[10] Kaiming He, Xiangyu Zhang, Shaoqing Ren, and Jian Sun.
+[Deep Residual Learning for Image Recognition](https://arxiv.org/abs/1512.03385).
+In *Proceedings of the IEEE Conference on Computer Vision and Pattern
+Recognition (CVPR)*, pages 770–778, 2016.
+
+[11] Tsung-Yi Lin, Piotr Dollár, Ross Girshick, Kaiming He,
+Bharath Hariharan, and Serge Belongie.
+[Feature Pyramid Networks for Object Detection](https://arxiv.org/abs/1612.03144).
+In *Proceedings of the IEEE Conference on Computer Vision and Pattern
+Recognition (CVPR)*, pages 2117–2125, 2017.
+
+[12] Tsung-Yi Lin, Priya Goyal, Ross Girshick, Kaiming He, and Piotr Dollár.
+[Focal Loss for Dense Object Detection](https://arxiv.org/abs/1708.02002).
+In *Proceedings of the IEEE International Conference on Computer Vision
+(ICCV)*, pages 2980–2988, 2017.
+
+[13] Yang Song, Jascha Sohl-Dickstein, Diederik P. Kingma, Abhishek Kumar,
+Stefano Ermon, and Ben Poole.
+[Score-Based Generative Modeling through Stochastic Differential Equations](https://arxiv.org/abs/2011.13456).
+In *International Conference on Learning Representations (ICLR)*, 2021.
+
+### Implementation and documentation sources
+
+[14] BEVFormer authors. *Official BEVFormer implementation*.
+Referenced components:
+[spatial cross-attention](https://github.com/fundamentalvision/BEVFormer/blob/master/projects/mmdet3d_plugin/bevformer/modules/spatial_cross_attention.py),
+[temporal self-attention](https://github.com/fundamentalvision/BEVFormer/blob/master/projects/mmdet3d_plugin/bevformer/modules/temporal_self_attention.py),
+[encoder reference heights](https://github.com/fundamentalvision/BEVFormer/blob/master/projects/mmdet3d_plugin/bevformer/modules/encoder.py),
+[decoder refinement](https://github.com/fundamentalvision/BEVFormer/blob/master/projects/mmdet3d_plugin/bevformer/modules/decoder.py),
+and [box utilities](https://github.com/fundamentalvision/BEVFormer/blob/master/projects/mmdet3d_plugin/core/bbox/util.py).
+
+[15] Deformable DETR authors. *Official Deformable DETR implementation*.
+Referenced components:
+[multiscale deformable attention](https://github.com/fundamentalvision/Deformable-DETR/blob/main/models/ops/modules/ms_deform_attn.py)
+and [Hungarian matcher](https://github.com/fundamentalvision/Deformable-DETR/blob/main/models/matcher.py).
+
+[16] Xie et al. *BEV-Attack implementation*.
+[PGD](https://github.com/Daniel-xsy/BEV-Attack/blob/master/mmdet_adv/projects/mmdet3d_plugin/attacks/attacker/pgd.py).
+
+[17] Song et al. *Score SDE PyTorch model implementations*.
+[Model source directory](https://github.com/yang-song/score_sde_pytorch/tree/main/models).
+Reference for the available DDPM++ implementation in `src/models/flowpure.py`;
+the reported Gaussian FlowPure results use the compact U-Net.
