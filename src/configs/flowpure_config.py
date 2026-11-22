@@ -109,7 +109,7 @@ class FlowPureDataConfig:
     """
 
     dataroot: str = 'data'
-    manifest_path: str = 'configs/adversarial/scenes.json'
+    manifest_path: str = 'configs/nuscenes_official_trainval/partition.json'
     image_size: Tuple[int, int] = (450, 800)
 
     def __post_init__(self) -> None:

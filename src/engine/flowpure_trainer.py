@@ -2,7 +2,7 @@ import hashlib
 import json
 import math
 from contextlib import nullcontext
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from itertools import islice
 from pathlib import Path
 from typing import Callable, Dict, Iterator, Optional, Sequence, Tuple, Union, cast
@@ -120,6 +120,25 @@ class FlowPureTrainer(Trainer):
             or any(parameter.dtype != torch.float32 for parameter in model.parameters())
         ):
             raise ValueError("FlowPure requires an FP32 compact or DDPM++ velocity model.")
+
+        scheduler = self.train_config.scheduler
+        if scheduler is not None and scheduler.get('name') == 'cosine_annealing_lr':
+            options = scheduler.get('kwargs', {})
+            if options.get('T_max') is None:
+                if self.train_config.scheduler_interval != 'optimizer_step':
+                    raise ValueError("Automatic cosine horizon requires optimizer-step scheduling.")
+
+                world_size = dist.get_world_size() if dist.is_initialized() else 1
+                samples_per_rank = math.ceil(len(train_dataset) / world_size)
+                batches = math.ceil(samples_per_rank / self.train_config.batch_size)
+                updates = math.ceil(batches / self.train_config.gradient_accumulation_steps)
+                self.train_config = replace(
+                    self.train_config,
+                    scheduler={
+                        **scheduler,
+                        'kwargs': {**options, 'T_max': updates * self.train_config.num_epochs}
+                    }
+                )
 
         super().__init__(
             model=model,

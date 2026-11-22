@@ -45,94 +45,30 @@ and training loop are implemented in this repository.
 
 ## Demo
 
-[![Animated scene-0013: a square BEV prediction panel beside six synchronized camera views](outputs/demo/readme/scene-0013-bev.gif)](outputs/demo/scene-0013-clean-bev-six-camera.mp4)
+[▶ Six-camera reference-grid video](outputs/demo/reference-grid-scene-0001-six-camera.mp4)
 
-<p align="center"><strong>One scene. Six cameras. A shared bird’s-eye view.</strong><br>
-Clean observations with predicted 3D boxes · scene-0013 · 20 seconds at 2 fps<br>
-<a href="outputs/demo/scene-0013-clean-bev-six-camera.mp4"></a></p>
+Explore synchronized cameras and projected BEV reference points. Camera rows use
+front-left / front / front-right and back-right / back / back-left. BEV panels
+show ego forward upward and ego left to the left, with equal metric axis scales.
 
-The left BEV panel is square and matches the height of the camera grid. Camera
-rows are front-left / front / front-right and back-right / back / back-left.
-BEV uses forward-up orientation: ego forward is up, and ego left is left.
-These are synchronized annotated keyframes; the boxes are model predictions.
-Solid boxes carry class labels and confidence scores, matching the PGD
-comparison videos. Labels sit beside detections instead of in a bottom legend.
+Prediction videos place a square BEV panel beside the six-camera grid, using
+consistent class colors, solid boxes and class/confidence labels. The
+[visualization commands](#visualize-a-checkpoint) generate these from a completed
+checkpoint. Detector and purification comparison videos will accompany the
+experiment results.
 
-<details>
-<summary><strong>Watch continuous PGD versus FlowPure recovery</strong></summary>
-
-[![CAM_FRONT predictions: continuous PGD on the left and FlowPure-processed PGD on the right](outputs/demo/readme/continuous-pgd-flowpure-front.gif)](outputs/sanitization/flowpure/cosine/cosine-development-20261117-154331-seed42/pgd-flowpure-six-camera.mp4)
-
-**Left: saved PGD → detector. Right: saved PGD → FlowPure → detector.**
-This preview shows the first 40 CAM_FRONT frames from an existing continuous
-development comparison (sigma 0.05, seed 42), cropped from the six-camera video.
-Each arm carries its own temporal history. It is a qualitative example, separate
-from the full evaluation summarized below.
-
-[▶ Full six-camera attack/purification video](outputs/sanitization/flowpure/cosine/cosine-development-20261117-154331-seed42/pgd-flowpure-six-camera.mp4)
-· [▶ Clean/purified-clean comparison](outputs/sanitization/flowpure/cosine/cosine-development-20261117-154331-seed42/clean-flowpure-six-camera.mp4)
-· [▶ Projected reference-grid demo](outputs/demo/reference-grid-scene-0001-six-camera.mp4)
-
-The GIFs are compressed previews of existing MP4s, not canonical adversarial
-observations. Their palettes reserve all ten detection-class colors to match the
-MP4 and BEV overlays. Use saved FP32 perturbations for evaluation and replay.
-The `export_video_preview` helper in `src.utils.viz` preserves this palette when
-creating GIFs from rendered videos.
-
-</details>
+<!-- Add BEV/six-camera previews and comparison videos after evaluation. -->
 
 ## Results
 
-| Evaluation scenes | Unique keyframes | Purifier settings |
-| :---: | :---: | :---: |
-| **120** | **4,814** | **4 sigmas × 3 seeds** |
+Training and evaluation are pending. The experiment evaluates **100 scenes /
+4,008 keyframes**, with four inference sigmas and three paired purifier seeds.
+The main configuration is selected on the separate 50-scene development set.
 
-Full continuous evaluation is complete. The detector and saved attacks are fixed;
-all comparison arms use the same frames with independent temporal memory.
-Baseline mAP is **0.283382 clean** and **0.098364 under PGD**.
-
-| Inference sigma | Purified clean mAP ↑ | Purified PGD mAP ↑ | Clean cost ↓ | Lost-mAP recovery ↑ |
-| --- | ---: | ---: | ---: | ---: |
-| 0.025 | **0.278085** | 0.204349 | **1.87%** | 57.28% |
-| **0.05 — selected** | 0.270316 | **0.251696** | 4.61% | **82.87%** |
-| 0.10 | 0.248396 | 0.243611 | 12.35% | 78.50% |
-| 0.20 | 0.200924 | 0.199265 | 29.10% | 54.54% |
-
-Means across purifier seeds 42/43/44. Sigma controls **purifier Gaussian noise**,
-not attack strength. **Sigma 0.05 is the selected setting for final results and
-presentation**; 0.025, 0.1 and 0.2 are sigma ablations. This reporting choice follows
-the completed comparison; it is not a claim of selection before evaluation.
-Clean cost is relative to clean mAP; recovery is the fraction of PGD-lost mAP restored.
-
-<table>
-<tr>
-<td width="50%">
-<a href="outputs/sanitization/flowpure/cosine/final_report/map_vs_sigma.png">
-<img alt="Clean and attacked mAP after purification at four sigma values"
-src="outputs/sanitization/flowpure/cosine/final_report/map_vs_sigma.png"
-width="100%"></a></td>
-<td width="50%">
-<a href="outputs/sanitization/flowpure/cosine/final_report/cost_vs_recovery.png">
-<img alt="Trade-off between relative clean-performance cost and recovered mAP"
-src="outputs/sanitization/flowpure/cosine/final_report/cost_vs_recovery.png"
-width="100%"></a></td>
-</tr>
-</table>
-
-[Full report](outputs/sanitization/flowpure/cosine/final_report/REPORT.md) ·
-[JSON statistics][statistics] ·
-[CSV table](outputs/sanitization/flowpure/cosine/final_report/summary.csv) ·
-[Per-class changes][per-class-plot] ·
-[Localization errors](outputs/sanitization/flowpure/cosine/final_report/localization_errors.svg)
-
-[statistics]: outputs/sanitization/flowpure/cosine/final_report/statistics.json
-[per-class-plot]: outputs/sanitization/flowpure/cosine/final_report/per_class_changes.svg
-
-> These are local prepared-box diagnostics, not official nuScenes leaderboard
-> scores. Evaluation scenes are held out from sanitizer development but were used
-> for detector validation. Recovery is against saved bare-detector attacks;
-> adaptive defended robustness is unestablished. Error bars describe purifier-seed
-> variation, not dataset confidence intervals.
+The final report will include clean, PGD, purified-clean and purified-PGD mAP,
+clean cost, lost-mAP recovery, per-class AP, localization errors and runtime.
+Figures and portable JSON/CSV statistics will be generated from the same saved
+comparison records. See [TASKS.md](TASKS.md) for execution status.
 
 ## What is included
 
@@ -146,8 +82,8 @@ width="100%"></a></td>
 This is a **BEVFormer-style research baseline**, not an exact reproduction of the
 published architecture or leaderboard result. Infrastructure uses PyTorch, SciPy
 and the nuScenes devkit; the primary detector does not wrap OpenMMLab models.
-The completed comparison uses classification PGD and non-adaptive sanitizer
-evaluation. Its frozen configuration is documented below.
+The experiment uses classification PGD and non-adaptive sanitizer evaluation.
+Its configuration and evaluation policy are defined before training.
 
 ## Model and configuration
 
@@ -158,7 +94,7 @@ evaluation. Its frozen configuration is documented below.
 alt="BEVFormer-Lite: six cameras, temporal BEV encoder, and 3D detection head" width="100%">
 </p>
 
-Six encoder and six decoder layers, matching the frozen checkpoint. Camera
+Six encoder and six decoder layers, matching the detector configuration. Camera
 placements in this top-down schematic differ from a first-person camera
 montage.
 
@@ -166,7 +102,8 @@ montage.
 
 <p align="center">
 <img src="outputs/demo/readme/manim/unet.svg"
-alt="Compact time-conditioned U-Net with skip concatenations and a residual block" width="100%">
+alt="Compact time-conditioned U-Net with skip concatenations and residual blocks"
+width="100%">
 </p>
 
 Channel counts and spatial dimensions match the compact velocity model.
@@ -179,10 +116,9 @@ Feature-map textures and the number of drawn planes are illustrative.
 alt="Observed image, Gaussian noise, velocity integration, and detection" width="100%">
 </p>
 
-Illustrative transport with seeded bounded perturbation and Gaussian noise
-(sigma 0.05), matching the presentation setting; this is not a recorded purifier
-trajectory. Training still uses sigma_max 0.3. The final panel shows saved
-detector output at the selected sigma 0.05.
+Illustrative transport with Gaussian noise; the drawing is not a measured
+purifier trajectory or an evaluation result. Training uses sigma_max 0.3;
+inference sigma is chosen using the development procedure below.
 
 ### Detector configuration
 
@@ -196,7 +132,7 @@ The main terminal preset is [configs/train_BEVFormer.yaml](configs/train_BEVForm
 | Setting | Current preset |
 | --- | --- |
 | Dataset | nuScenes v1.0 trainval annotated keyframes |
-| Train / validation | 700 / 150 official scenes |
+| Train / development / evaluation | 700 / 50 / 100 scenes |
 | Input | Six cameras, 450×800 RGB, three preceding keyframes during training |
 | Backbone / width | ResNet50, ImageNet `IMAGENET1K_V1`, 256 channels |
 | BEV / range | 100×100; −51.2 to 51.2 m on each ground-plane axis |
@@ -232,7 +168,7 @@ pretrained backbone download is needed just to inspect CLI options with `--help`
 
 | Start here | What you need |
 | --- | --- |
-| Browse demos, plots and exported statistics | This checkout; no GPU, dataset or weights |
+| Browse architecture illustrations and data previews | This checkout; no GPU, dataset or weights |
 | Run unit tests and inspect CLI options | Python environment |
 | Train or reproduce inference | Local nuScenes keyframes, the selected configuration and an appropriate GPU allocation; inference also needs the recorded weights |
 
@@ -278,16 +214,32 @@ data/
 └── maps/               # supplied map files
 ```
 
-Build the official 700/150 scene manifest required by the training preset:
+Build or verify the pretraining partition required by the active training preset:
 
 ```bash
 python -m scripts.build_manifest --dataroot data \
-  --output configs/nuscenes_official_trainval/scenes.json --official-split
+  --output configs/nuscenes_official_trainval/scenes.json \
+  --experiment-partition configs/nuscenes_official_trainval/partition.json --seed 42
 ```
 
-Existing manifests are protected unless `--overwrite` is supplied. When selecting
-a different manifest, update the YAML split counts and experiment paths together.
-Use complete scenes to preserve temporal continuity.
+The independent partition refuses `--overwrite`; identical files are reused and
+conflicts fail. It records official membership, metadata hashes, complete sample
+chains and descriptive location/weather coverage, without score-based selection.
+The detector manifest includes only 700 training and 50 development scenes.
+
+| Partition | Scenes | Annotated keyframes | Use |
+| --- | ---: | ---: | --- |
+| Training | 700 | 28,130 | Detector and purifier optimization |
+| Development | 50 | 2,011 | Monitoring and purifier selection |
+| Evaluation | 100 | 4,008 | Frozen final comparison and ablations |
+
+The [partition](configs/nuscenes_official_trainval/partition.json) uses seed 42
+and a deterministic shuffle of sorted official validation scenes. The
+[execution plan](TASKS.md) predeclares checkpoint selection,
+search budget, seeds, thresholds and reporting. Evaluation results stay unopened
+until development selection is complete. The 100 scenes form an internal
+partition of official validation, not the official nuScenes test set; these
+scenes have prior experimental exposure.
 
 ## Train and resume
 
@@ -321,8 +273,10 @@ torchrun --standalone --nproc-per-node=2 --module scripts.train \
   --config-path configs/train_BEVFormer.yaml
 ```
 
-Use `--num-processes 1` for one worker or `--device cuda:0` for an explicit single
-GPU. The startup estimate runs by default; `--skip-runtime-estimate` skips it.
+The preset requires global batch two. A single-worker run needs accumulation
+two to preserve that batch and schedule; setting only `--num-processes 1` is
+insufficient. The startup estimate runs by default; `--skip-runtime-estimate`
+skips it.
 For long jobs, start `tmux new -s bevformer`, run the command, and detach with
 **Ctrl+B, then D**. Reattach with `tmux attach -t bevformer`.
 
@@ -351,6 +305,52 @@ worker; terminating the launcher can prevent checkpoint saving.
 
 </details>
 
+## Train the purifier
+
+Gaussian FlowPure uses the same 700 training scenes and validates only on the
+50 development scenes. Start both models from seeded initialization; the
+detector additionally uses its declared ImageNet backbone weights. Resume only
+from the same experiment. Do not initialize the purifier from existing weights.
+
+The preset is [configs/sanitization/flowpure.yaml](configs/sanitization/flowpure.yaml):
+
+| Setting | Value |
+| --- | --- |
+| Velocity model | Width-64 compact U-Net, multipliers `[1, 2, 2, 4]`, two blocks per scale |
+| Training | Ten epochs, FP32, Adam LR 2e-4, cosine decay to 5e-5 |
+| Global batch | 64: four images per GPU × two GPUs × accumulation eight |
+| Objective | Gaussian flow matching, sigma_max 0.3, velocity MSE |
+| Training / validation noise seeds | 42 / 43 |
+| Inference | All six cameras, ten Euler intervals, camera batch four, FP32/TF32 off |
+
+```bash
+torchrun --standalone --nproc-per-node=2 --module scripts.train_flowpure \
+  --config-path configs/sanitization/flowpure.yaml --profile-only
+
+torchrun --standalone --nproc-per-node=2 --module scripts.train_flowpure \
+  --config-path configs/sanitization/flowpure.yaml --train
+```
+
+Run the training command at Stage 3. Scheduler horizons are computed from the
+actual loader and successful optimizer updates. Two-GPU preparation profiles
+project approximately 255 hours for detector training/validation and 34 hours
+for the purifier. These short probes exclude queueing and variable contention;
+the detector requires more than the preset's one-week allocation. Detailed
+checks are in the [preparation report](outputs/preparation/REPORT.md).
+
+Compare the best development-CFM checkpoint and completed epoch-ten checkpoint
+at sigmas **0.025, 0.05, 0.1, 0.2**, with inference seeds **42, 43, 44**.
+Identical checkpoint hashes share one evaluation, for at most 24 development
+comparisons. Candidates must achieve mean relative clean cost at most 5% and
+lost-mAP recovery at least 50%. Maximize purified-PGD mAP, breaking ties by lower
+clean cost, lower runtime and the fixed candidate order in [TASKS.md](TASKS.md).
+If no candidate qualifies, stop before opening evaluation results.
+
+`flowpure.yaml` supplies the first candidate, sigma 0.025; the other three
+`flowpure_sigma*.yaml` presets are inference candidates, not separate training
+runs. No sigma is preselected. Freeze the selected checkpoint and sigma before
+evaluating the same four sigmas on the 100 evaluation scenes.
+
 ## Visualize a checkpoint
 
 Export synchronized videos from a full checkpoint:
@@ -358,12 +358,12 @@ Export synchronized videos from a full checkpoint:
 ```bash
 python -m scripts.evaluate \
   --checkpoint-path logs/EXPERIMENT/BEVFormer/checkpoints/RUN.pt \
-  --scene scene-0103 --max-frames 20 --layout comparison \
+  --scene scene-0003 --max-frames 20 --layout comparison \
   --output-path outputs/comparison.mp4
 
 python -m scripts.evaluate \
   --checkpoint-path logs/EXPERIMENT/BEVFormer/checkpoints/RUN.pt \
-  --scene scene-0103 --max-frames 20 --layout bev-camera \
+  --scene scene-0003 --max-frames 20 --layout bev-camera \
   --output-path outputs/bev-camera.mp4
 ```
 
@@ -385,58 +385,58 @@ normalization; geometry and labels remain fixed. The classification pixel attack
 is adapted from
 [Xie et al., On the Adversarial Robustness of Camera-based 3D Object Detection](https://arxiv.org/pdf/2301.10766).
 
-The current sanitizer baseline uses **classification PGD only**. The completed
-`pgd-continuous-evaluation-20261103-213437` corpus contains 4,814 frames from
-the 120 evaluation scenes, with independent replay verification. Its settings are
-CAM_FRONT, epsilon 5/255, step 0.5/255, 80 updates, one random start, seed 42,
-FP32, full current-frame gradients and continuous adversarial history with zero
-clean warmup. Use `configs/adversarial/pgd_continuous_evaluation.yaml`
-and the matching data/output run directories as the primary references.
-Reuse the verified attacks and frozen detector for paired sanitizer comparisons.
-Use the saved corpus manifests and run snapshots for experimental identities.
+Classification PGD attacks **CAM_FRONT** with RGB Linf epsilon **5/255**, step
+**0.5/255**, **80 updates**, one uniform random start and seed 42. Optimization
+uses FP32 and full current-frame decoder gradients. Other camera inputs are
+unchanged. Continuous attacked history starts with zero clean warmup; each
+frame's candidate perturbations share the preceding detached BEV, and only the
+selected candidate commits state. No gradients traverse earlier frames.
+
+Generate separate complete-scene corpora for development and evaluation, using
+the same frozen epoch-16 detector. Save FP32 perturbations and independently
+verify replay before paired sanitizer comparisons. Evaluation corpus performance
+remains unopened until purifier selection is frozen.
 
 <details>
-<summary><strong>Reproduce the frozen baseline and continuous PGD corpus</strong></summary>
+<summary><strong>Freeze the detector and generate continuous PGD</strong></summary>
 
 ### Freeze the baseline
 
-The current freezing utility specifically requires a completed epoch-16 full
-checkpoint trained with the official 700/150 split. This restriction is enforced
-in code; arbitrary checkpoints are not supported by this interface.
+Bind the completed epoch-16 700/50 checkpoint to the
+independent partition frozen before training. The saved training/development
+identities and chronological sample order must match exactly:
 
 ```python
 from src.engine import freeze_adversarial_experiment
 
 freeze_adversarial_experiment(
     checkpoint_path='logs/EXPERIMENT/BEVFormer/checkpoints/RUN.pt',
-    manifest_path='configs/adversarial/scenes.json',
-    source_path='logs/adversarial/bevformer_r50_epoch16/frozen/source.json'
+    manifest_path='configs/nuscenes_official_trainval/partition.json',
+    source_path='logs/adversarial/bevformer_r50_700train_50dev/frozen/source.json',
+    partition_path='configs/nuscenes_official_trainval/partition.json'
 )
 ```
 
 Existing identical snapshots are retained and conflicts are rejected. Keep the
 actual checkpoint: the source JSON records its identity and configuration, not
-its weights. The partition contains 30 development and 120 evaluation scenes;
-the smoke subset uses complete development scenes. These scenes were previously
-used for detector validation, so they are held out from attack/sanitizer tuning,
-not an untouched detector test set. Local checkpoint/data artifacts must be supplied
-before the example adversarial configs can run on a fresh checkout.
+its weights. The same immutable partition serves purifier training and later
+attack inference. Evaluation inference explicitly loads the 100-scene population;
+it cannot be inferred from the detector's 50-scene validation manifest.
 
-### Continuous pixel PGD
-
-The completed corpus maximizes final-decoder classification loss using 80 PGD
-updates and `decoder_gradient_policy: full`. It optimizes input pixels with the
-detector frozen and preceding attacked BEV held fixed. Use the saved perturbations
-for paired comparisons; regeneration does not retrain the detector.
-
-To reproduce generation and independent replay on complete evaluation scenes,
-use the frozen continuous configuration with a distinct output run name:
+Generate the development and evaluation corpora at Stage 2:
 
 ```bash
 python -m scripts.generate_adversarial parallel-corpus \
+  --config-path configs/adversarial/pgd_continuous_development.yaml \
+  --devices cuda:0 cuda:1 --run-name pgd-continuous-development
+
+python -m scripts.generate_adversarial parallel-corpus \
   --config-path configs/adversarial/pgd_continuous_evaluation.yaml \
-  --devices cuda:0 cuda:1 --run-name pgd-continuous-evaluation-reproduction
+  --devices cuda:0 cuda:1 --run-name pgd-continuous-evaluation
 ```
+
+Keep evaluation performance reports and videos unopened until the Stage 3
+selection record is frozen. Generation/replay integrity checks may run earlier.
 
 Repeat with the same run name and `--resume` after interruption. Completed
 scenes are verified before reuse; generation resumes at scene boundaries.
@@ -454,7 +454,7 @@ Verify the identity observation processor on a chronological prefix of saved PGD
 ```bash
 python -m scripts.evaluate_robustness \
   --config-path configs/adversarial/pgd_continuous_evaluation.yaml \
-  --corpus-name pgd-continuous-evaluation-20261103-213437 \
+  --corpus-name pgd-continuous-evaluation \
   --run-name identity-check --device cuda:1 --max-samples 2
 ```
 
@@ -474,21 +474,22 @@ followed by Euler integration produces the processed RGB. Development settings
 are frozen before evaluating clean, attacked, sanitized-attacked and sanitized-clean
 arms on identical samples with the attack-generation checkpoint.
 
-Reproduce the paired evaluation with the frozen cosine checkpoint:
+After development selection, evaluate the chosen checkpoint and sigma preset:
 
 ```bash
 python -m scripts.evaluate_robustness \
   --config-path configs/adversarial/pgd_continuous_evaluation.yaml \
-  --corpus-name pgd-continuous-evaluation-20261103-213437 \
-  --flowpure-config configs/sanitization/flowpure_cosine.yaml \
-  --flowpure-checkpoint logs/sanitization/flowpure/cosine/FlowVelocityUNet/best/pid704246_20261115-145626.pt \
+  --corpus-name pgd-continuous-evaluation \
+  --flowpure-config configs/sanitization/SELECTED_PRESET.yaml \
+  --flowpure-checkpoint logs/sanitization/flowpure/700train_50dev/FlowVelocityUNet/best/SELECTED_RUN.pt \
   --replicate-seed 42 --run-name my-continuous-flowpure-evaluation --device cuda:0
 ```
 
 Use distinct run names for seeds 42/43/44. Training uses sigma_max 0.3; inference
-sigma changes purifier noise, not the saved PGD perturbation budget. The
-sigma-0.05 preset is selected for final result generation. The sigma-0.025,
-0.1 and 0.2 presets reproduce the corresponding ablations.
+sigma changes purifier noise, not the saved PGD perturbation budget. Replace
+uppercase placeholders with the selected preset and checkpoint; freeze those
+identities before accessing evaluation performance. Use the same weights for
+all four predeclared sigma ablations.
 
 Use continuous chronological inference. Each clean, attacked, sanitized-clean
 and sanitized-attacked arm owns its temporal memory and commits its own processed
@@ -500,47 +501,32 @@ robustness against attacks optimized through the sanitizer-plus-detector pipelin
 
 ### Results and reference plots
 
-The [final report](outputs/sanitization/flowpure/cosine/final_report/REPORT.md)
-summarizes all four inference sigmas on 120 evaluation scenes / 4,814 frames,
-with three purifier seeds and verified common reference predictions. It includes
-clean cost, lost-mAP recovery, per-class changes and localization errors.
-
-The small JSON/CSV handoff is versioned with the figures. External presentation
-importers should read `final_report/statistics.json` (schema
-`flowpure_reference_figures_v1`), rather than narrative status descriptions. Its `summary`
-contains the four mean rows, `replicates` the per-seed metrics/timings, `per_class`
-the per-class values, and `aggregate_metrics` the means and seed standard
-deviations. Baselines live in `identity.references`; `units` and `formulas`
-define their interpretation. See the final report for the full field mapping.
-`final_report/frozen_detector.json` supplies a checkpoint-derived architecture
-excerpt: the evaluated detector has **six BEV encoder and six decoder layers**.
-
-Regenerate statistics and reference figures without running inference:
+Export the final comparison's statistics and reference figures without rerunning
+inference:
 
 ```bash
 PYTHONPATH=. MPLBACKEND=Agg python -m scripts.report_flowpure \
-  --comparison outputs/sanitization/flowpure/cosine/cosine-continuous-sigma-comparison-20261119-012346.json \
-  --output-dir outputs/sanitization/flowpure/cosine/final_report
+  --comparison outputs/sanitization/flowpure/700train_50dev/COMPARISON.json \
+  --output-dir outputs/sanitization/flowpure/700train_50dev/final_report
 ```
 
 The output includes `statistics.json`, `summary.csv`, `replicates.csv`,
-`per_class.csv`, `aggregate_metrics.csv`, 300-DPI PNGs and vector SVGs. These are
-a handoff for external Manim animations: use the numerical exports, units and
-formulas rather than extracting values from screenshots. Seed standard
-deviations are not confidence intervals. Reading the versioned handoff requires
-no weights or local experiment
-reports. Regeneration requires the original per-seed reports and summary files
-referenced by the comparison; these larger local artifacts are not downloaded
-automatically. The frozen detector excerpt is separate provenance, preserved by
-the report command.
+`per_class.csv`, `aggregate_metrics.csv`, 300-DPI PNGs and vector SVGs. External
+presentation importers should use the structured statistics, not sentences from
+TASKS.md or values extracted from images. The schema
+`flowpure_reference_figures_v1` provides aggregate rows in `summary`, seed values
+in `replicates`, class values in `per_class` and reference predictions in
+`identity.references`; `units` and `formulas` define their interpretation.
 
-Six-camera plots and videos use front-left/front/front-right above
-back-right/back/back-left. Panels move as whole images; pixels are not mirrored
-and camera tensor/calibration order is unchanged. `--layout bev-camera` places
-a square BEV prediction panel to the left, matching the six-camera grid height.
-For a 20-second keyframe clip, pass `--scene scene-0013 --max-frames 40 --fps 2`
-and explicitly select the frozen checkpoint. The completed clean example is
-[scene-0013](outputs/demo/scene-0013-clean-bev-six-camera.mp4).
+Generate these artifacts after the final paired evaluation. Include the actual
+checkpoint-derived architecture and hashes alongside the report. Seed standard
+deviations describe inference-noise variation, not scene confidence intervals.
+
+Six-camera videos use front-left/front/front-right above back-right/back/back-left.
+Pixels are not mirrored and camera tensor/calibration order is unchanged.
+`--layout bev-camera` places a square BEV prediction panel to the left, matching
+the camera grid height. Use 40 annotated keyframes at 2 fps for a 20-second clip,
+selecting the first two scene names in lexicographic order within each partition.
 
 ## Metrics and limitations
 
@@ -552,7 +538,7 @@ and explicitly select the frozen checkpoint. The completed clean example is
 
 Reported scores use local prepared-box diagnostics; parity with official nuScenes
 evaluation is unverified. Do not compare them directly with published BEVFormer
-leaderboard scores or treat missing NDS as zero. The evaluated architecture also
+leaderboard scores or treat missing NDS as zero. The detector architecture also
 differs from the published model.
 
 ## Tests
@@ -597,8 +583,9 @@ reference evaluation; `adversarial_corpus.py` owns PGD execution and replay;
 `src/utils/viz/video.py`. `overfit.py` remains the training correctness diagnostic.
 Optimizer and scheduler registries share `src/optim/registries.py`.
 
-Datasets, weights and raw run artifacts remain local. Selected demo media and
-the small final statistical handoff are versioned for browsing without inference.
+Datasets, weights and raw run artifacts remain local. Architecture illustrations
+and data previews are available without inference. Final media and the small
+statistical handoff will be versioned when evaluation is complete.
 Reusable inputs belong under `configs/`; avoid moving or deleting
 artifacts belonging to an active workflow. Each CLI exposes additional options
 through `python -m scripts.SCRIPT_NAME --help`.
@@ -606,8 +593,6 @@ Keep Python code in `scripts/` and `src/`, never under `logs/`. Record source
 revisions and hashes in run metadata rather than copying executable backups.
 
 ## References
-
-### Papers
 
 [1] Zhiqi Li, Wenhai Wang, Hongyang Li, Enze Xie, Chonghao Sima, Tong Lu,
 Qiao Yu, and Jifeng Dai.
@@ -626,8 +611,7 @@ In *European Conference on Computer Vision (ECCV)*, 2022.
 Venice Erin Liong, Qiang Xu, Anush Krishnan, Yu Pan, Giancarlo Baldan,
 and Oscar Beijbom.
 [nuScenes: A Multimodal Dataset for Autonomous Driving](https://arxiv.org/abs/1903.11027).
-In *Proceedings of the IEEE/CVF Conference on Computer Vision and Pattern
-Recognition (CVPR)*, pages 11621–11631, 2020.
+In *Proceedings of the IEEE/CVF Conference on Computer Vision and Pattern Recognition (CVPR)*, pages 11621–11631, 2020.
 
 [5] Yaron Lipman, Ricky T. Q. Chen, Heli Ben-Hamu, Maximilian Nickel, and Matt Le.
 [Flow Matching for Generative Modeling](https://arxiv.org/abs/2210.02747).
@@ -636,7 +620,7 @@ In *International Conference on Learning Representations (ICLR)*, 2023.
 [6] Alexander Tong, Kilian Fatras, Nikolay Malkin, Guillaume Huguet,
 Yanlei Zhang, Jarrid Rector-Brooks, Guy Wolf, and Yoshua Bengio.
 [Improving and Generalizing Flow-Based Generative Models with Minibatch Optimal Transport](https://arxiv.org/abs/2302.00482).
-*Transactions on Machine Learning Research*, 2024; first preprint, 2023.
+*Transactions on Machine Learning Research*, 2023.
 
 [7] Aleksander Madry, Aleksandar Makelov, Ludwig Schmidt, Dimitris Tsipras,
 and Adrian Vladu.
@@ -654,44 +638,18 @@ In *European Conference on Computer Vision (ECCV)*, pages 213–229, 2020.
 
 [10] Kaiming He, Xiangyu Zhang, Shaoqing Ren, and Jian Sun.
 [Deep Residual Learning for Image Recognition](https://arxiv.org/abs/1512.03385).
-In *Proceedings of the IEEE Conference on Computer Vision and Pattern
-Recognition (CVPR)*, pages 770–778, 2016.
+In *Proceedings of the IEEE Conference on Computer Vision and Pattern Recognition (CVPR)*, pages 770–778, 2016.
 
 [11] Tsung-Yi Lin, Piotr Dollár, Ross Girshick, Kaiming He,
 Bharath Hariharan, and Serge Belongie.
 [Feature Pyramid Networks for Object Detection](https://arxiv.org/abs/1612.03144).
-In *Proceedings of the IEEE Conference on Computer Vision and Pattern
-Recognition (CVPR)*, pages 2117–2125, 2017.
+In *Proceedings of the IEEE Conference on Computer Vision and Pattern Recognition (CVPR)*, pages 2117–2125, 2017.
 
 [12] Tsung-Yi Lin, Priya Goyal, Ross Girshick, Kaiming He, and Piotr Dollár.
 [Focal Loss for Dense Object Detection](https://arxiv.org/abs/1708.02002).
-In *Proceedings of the IEEE International Conference on Computer Vision
-(ICCV)*, pages 2980–2988, 2017.
+In *Proceedings of the IEEE International Conference on Computer Vision (ICCV)*, pages 2980–2988, 2017.
 
 [13] Yang Song, Jascha Sohl-Dickstein, Diederik P. Kingma, Abhishek Kumar,
 Stefano Ermon, and Ben Poole.
 [Score-Based Generative Modeling through Stochastic Differential Equations](https://arxiv.org/abs/2011.13456).
 In *International Conference on Learning Representations (ICLR)*, 2021.
-
-### Implementation and documentation sources
-
-[14] BEVFormer authors. *Official BEVFormer implementation*.
-Referenced components:
-[spatial cross-attention](https://github.com/fundamentalvision/BEVFormer/blob/master/projects/mmdet3d_plugin/bevformer/modules/spatial_cross_attention.py),
-[temporal self-attention](https://github.com/fundamentalvision/BEVFormer/blob/master/projects/mmdet3d_plugin/bevformer/modules/temporal_self_attention.py),
-[encoder reference heights](https://github.com/fundamentalvision/BEVFormer/blob/master/projects/mmdet3d_plugin/bevformer/modules/encoder.py),
-[decoder refinement](https://github.com/fundamentalvision/BEVFormer/blob/master/projects/mmdet3d_plugin/bevformer/modules/decoder.py),
-and [box utilities](https://github.com/fundamentalvision/BEVFormer/blob/master/projects/mmdet3d_plugin/core/bbox/util.py).
-
-[15] Deformable DETR authors. *Official Deformable DETR implementation*.
-Referenced components:
-[multiscale deformable attention](https://github.com/fundamentalvision/Deformable-DETR/blob/main/models/ops/modules/ms_deform_attn.py)
-and [Hungarian matcher](https://github.com/fundamentalvision/Deformable-DETR/blob/main/models/matcher.py).
-
-[16] Xie et al. *BEV-Attack implementation*.
-[PGD](https://github.com/Daniel-xsy/BEV-Attack/blob/master/mmdet_adv/projects/mmdet3d_plugin/attacks/attacker/pgd.py).
-
-[17] Song et al. *Score SDE PyTorch model implementations*.
-[Model source directory](https://github.com/yang-song/score_sde_pytorch/tree/main/models).
-Reference for the available DDPM++ implementation in `src/models/flowpure.py`;
-the reported Gaussian FlowPure results use the compact U-Net.

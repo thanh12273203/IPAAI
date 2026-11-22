@@ -1,21 +1,29 @@
+# Development candidate; no inference sigma is selected before development scoring.
+# Training ignores inference sigma; train once using flowpure.yaml.
 experiment:
-  device: auto
+  device: cuda
   cpu_threads: 2
   effective_batch_size: 64
   allow_tf32: false
   wall_time_budget_hours: 168
 data:
   dataroot: data
-  manifest_path: configs/adversarial/scenes.json
-  image_size: [450, 800]
+  manifest_path: configs/nuscenes_official_trainval/partition.json
+  image_size:
+  - 450
+  - 800
 model:
   architecture: compact
   width: 64
-  channel_multipliers: [1, 2, 2, 4]
+  channel_multipliers:
+  - 1
+  - 2
+  - 2
+  - 4
   blocks_per_scale: 2
 flow:
   sigma_max: 0.3
-  sigma: 0.05
+  sigma: 0.2
   steps: 10
 train:
   batch_size: 4
@@ -29,16 +37,16 @@ train:
   scheduler:
     name: cosine_annealing_lr
     kwargs:
-      T_max: 26380
-      eta_min: 0.00005
+      T_max: null
+      eta_min: 5.0e-05
   scheduler_interval: optimizer_step
   num_workers: 2
   pin_memory: true
-  logging_dir: logs/sanitization/flowpure/cosine
+  logging_dir: logs/sanitization/flowpure/700train_50dev
   logging_steps: 25
   checkpoint_steps: 100
   seed: 42
   validation_seed: 43
 evaluation:
   camera_batch_size: 4
-  output_dir: outputs/sanitization/flowpure/cosine
+  output_dir: outputs/sanitization/flowpure/700train_50dev

@@ -1,8 +1,13 @@
 import argparse
 from pathlib import Path
-from typing import Union
+from typing import Optional, Union
 
-from src.utils.data import build_nuscenes_manifest, save_scene_split_manifest
+from src.utils.data import (
+    build_experiment_partition,
+    build_nuscenes_manifest,
+    save_experiment_manifests,
+    save_scene_split_manifest
+)
 
 
 def parse_args() -> argparse.Namespace:
@@ -15,6 +20,11 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument('--seed', type=int, default=42)
     parser.add_argument('--official-split', action='store_true', help="Use all 700 official train and 150 official validation scenes instead of a training subset.")
     parser.add_argument('--overwrite', action='store_true', help="Replace an existing output file.")
+    parser.add_argument(
+        '--experiment-partition',
+        type=Path,
+        help="Freeze 700/50/100 membership here and write the 700/50 detector manifest to --output"
+    )
     return parser.parse_args()
 
 
@@ -26,8 +36,21 @@ def main(
     validation_fraction: float,
     seed: int,
     overwrite: bool,
-    official_split: bool = False
+    official_split: bool = False,
+    experiment_partition: Optional[Union[str, Path]] = None
 ) -> None:
+    if experiment_partition is not None:
+        partition_path = Path(experiment_partition)
+        if official_split or overwrite or version != 'v1.0-trainval':
+            raise ValueError("The independent experiment partition cannot use --official-split or --overwrite.")
+
+        partition = build_experiment_partition(dataroot, seed=seed)
+        save_experiment_manifests(partition, partition_path, output)
+        print(f"Frozen 700/50/100 partition: {partition_path}")
+        print(f"Detector train/development manifest: {output}")
+        print(f"Annotated keyframes: {partition['keyframe_counts']}")
+        return
+
     manifest = build_nuscenes_manifest(
         dataroot=dataroot,
         dataset_version=version,
@@ -56,5 +79,6 @@ if __name__ == '__main__':
         validation_fraction=args.validation_fraction,
         seed=args.seed,
         overwrite=args.overwrite,
-        official_split=args.official_split
+        official_split=args.official_split,
+        experiment_partition=args.experiment_partition
     )

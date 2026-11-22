@@ -94,6 +94,10 @@ def main(
         raise ValueError("Weight initialization and checkpoint resume are mutually exclusive.")
     if checkpoint_path is not None and profile_only:
         raise ValueError("Profiling requires fresh optimization state; --resume requires --train.")
+    if initial_weights_path is not None:
+        manifest = json.loads(Path(experiment.data.manifest_path).read_text(encoding='utf-8'))
+        if manifest.get('protocol') == 'nuscenes_700_50_100_v1':
+            raise ValueError("The experiment protocol forbids --init-weights; only same-run resume is allowed.")
 
     requested = experiment.device
     if requested == 'auto':

@@ -1001,7 +1001,12 @@ def test_yaml_training_cli_and_resume(dataset_files: Tuple, launcher: str, devic
     manifest_path = save_scene_split_manifest(manifest, root / 'manifest.json')
     repo = Path(__file__).resolve().parents[1]
     payload = yaml.safe_load((repo / 'configs/train_BEVFormer.yaml').read_text())
-    payload['experiment'].update(device=device, output_dir=str(root / 'outputs'))
+    payload['experiment'].update(
+        device=device,
+        output_dir=str(root / 'outputs'),
+        partition_path=None,
+        effective_batch_size=None
+    )
     payload['split'] = {'train_scenes': 2, 'validation_scenes': 1}
     payload['data'].update(dataroot=str(root), manifest_path=str(manifest_path), image_size=[32, 32], history_frames=1)
     payload['model'].update(

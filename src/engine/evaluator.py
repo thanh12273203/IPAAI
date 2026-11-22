@@ -18,6 +18,7 @@ from ..utils.data import (
     AdversarialReplayDataset,
     ImagePreprocessor,
     NuScenesDataset,
+    SceneSplitManifest,
     bevformer_collate_fn,
     move_batch_to_device,
     replay_adversarial_observation
@@ -54,7 +55,8 @@ def load_bevformer_inference(
     device: str = 'cpu',
     dataroot: Optional[Union[str, Path]] = None,
     score_threshold: Optional[float] = None,
-    expected_sha256: Optional[str] = None
+    expected_sha256: Optional[str] = None,
+    evaluation_manifest: Optional[SceneSplitManifest] = None
 ) -> BEVFormerInference:
     """
     Load a frozen detector and chronological validation data from saved settings.
@@ -73,6 +75,9 @@ def load_bevformer_inference(
         decoding threshold; never inherit a video display threshold implicitly.
     expected_sha256 : str, optional
         Frozen experiment checkpoint digest. A mismatch fails before loading.
+    evaluation_manifest : SceneSplitManifest, optional
+        Explicit inference population supplied by a verified independent
+        experiment partition. Omission preserves the saved validation population.
 
     Returns
     -------
@@ -109,12 +114,24 @@ def load_bevformer_inference(
         data_config = replace(data_config, dataroot=str(dataroot))
 
     model_config.validate_data_config(data_config)
-    dataset = NuScenesDataset.from_identity(
-        contract['val_dataset'],
-        data_config.dataroot,
-        image_transform=ImagePreprocessor(data_config.image_size, mean=data_config.mean, std=data_config.std),
-        filter_empty_boxes=data_config.filter_empty_boxes
-    )
+    transform = ImagePreprocessor(data_config.image_size, mean=data_config.mean, std=data_config.std)
+    if evaluation_manifest is None:
+        dataset = NuScenesDataset.from_identity(
+            contract['val_dataset'],
+            data_config.dataroot,
+            image_transform=transform,
+            filter_empty_boxes=data_config.filter_empty_boxes
+        )
+    else:
+        dataset = NuScenesDataset(
+            dataroot=data_config.dataroot,
+            manifest=evaluation_manifest,
+            split='validation',
+            history_frames=0,
+            image_transform=transform,
+            filter_empty_boxes=data_config.filter_empty_boxes
+        )
+
     model = BEVFormer(model_config, initialize_backbone=False)
     model.load_state_dict(checkpoint['model_state_dict'], strict=True)
     model.to(torch.device(device)).eval().requires_grad_(False)

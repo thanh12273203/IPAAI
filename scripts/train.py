@@ -14,11 +14,17 @@ import torch.distributed as dist
 import torch.multiprocessing as mp
 
 from src.configs import BEVFormerExperiment
-from src.engine import BEVFormerTrainer
-from src.engine.runtime import estimate_training_runtime
+from src.engine import BEVFormerTrainer, estimate_training_runtime
 from src.models import BEVFormer
 from src.utils import cleanup_ddp, set_seed, setup_ddp
-from src.utils.data import ImagePreprocessor, NuScenesDataset, SceneSplitManifest, load_scene_split_manifest
+from src.utils.data import (
+    ImagePreprocessor,
+    NuScenesDataset,
+    SceneSplitManifest,
+    experiment_scene_manifest,
+    load_experiment_partition,
+    load_scene_split_manifest
+)
 
 
 def parse_args() -> argparse.Namespace:
@@ -99,6 +105,16 @@ def main(
     started = time.perf_counter()
     # Load configurations and select this worker's device
     experiment = _load_experiment(config_path, checkpoint_path, seed, device)
+    effective_batch = experiment.train.batch_size * experiment.train.gradient_accumulation_steps * world_size
+    if experiment.effective_batch_size is not None and effective_batch != experiment.effective_batch_size:
+        raise ValueError("Worker count and accumulation must match the declared effective batch size.")
+
+    manifest = load_scene_split_manifest(experiment.data.manifest_path)
+    if experiment.partition_path is not None:
+        partition = load_experiment_partition(experiment.partition_path, experiment.data.dataroot)
+        if manifest != experiment_scene_manifest(partition):
+            raise ValueError("Detector training manifest must match the frozen train/development partition exactly.")
+
     requested = experiment.device
     if requested == 'auto':
         requested = 'cuda' if torch.cuda.is_available() else 'cpu'
@@ -133,7 +149,6 @@ def main(
             print(f"Preparing {world_size} worker(s): loading metadata and model weights...", flush=True)
 
         # Create datasets from the existing scene manifest
-        manifest = load_scene_split_manifest(data_config.manifest_path)
         if len(manifest.train_scenes) != experiment.train_scenes or len(manifest.validation_scenes) != experiment.validation_scenes:
             raise ValueError("Scene manifest counts differ from the YAML split; the manifest was not changed.")
 

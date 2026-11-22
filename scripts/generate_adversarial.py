@@ -31,18 +31,12 @@ def parse_args() -> argparse.Namespace:
         'sweep': "Compare PGD settings on fixed development frames",
         'workflow': "Confirm development settings, freeze, generate evaluation data, and verify replay"
     }
-    defaults = {
-        'diagnostic': Path('configs/adversarial/pgd.yaml'),
-        'sweep': Path('configs/adversarial/pgd_sweep.yaml'),
-        'workflow': Path('configs/adversarial/pgd_sweep_development.yaml')
-    }
     for command, description in descriptions.items():
         subparser = commands.add_parser(command, help=description, description=description)
         subparser.add_argument(
             '--config-path',
             type=Path,
-            default=defaults.get(command),
-            required=command not in defaults,
+            required=True,
             help="YAML settings for this operation"
         )
         subparser.add_argument('--device', help="Override execution device, e.g. cuda:1")

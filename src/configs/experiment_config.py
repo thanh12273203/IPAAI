@@ -37,6 +37,8 @@ class BEVFormerExperiment:
     wall_time_budget_hours: Optional[float] = None
     train_scenes: int = 180
     validation_scenes: int = 20
+    partition_path: Optional[str] = None
+    effective_batch_size: Optional[int] = None
 
     @classmethod
     def load(cls, path: Union[str, Path]) -> 'BEVFormerExperiment':
@@ -61,7 +63,10 @@ class BEVFormerExperiment:
             raise ValueError("Every training YAML section must be a mapping.")
 
         experiment = payload['experiment']
-        allowed = {'name', 'device', 'cpu_precision', 'output_dir', 'resume_checkpoint', 'wall_time_budget_hours'}
+        allowed = {
+            'name', 'device', 'cpu_precision', 'output_dir', 'resume_checkpoint',
+            'wall_time_budget_hours', 'partition_path', 'effective_batch_size'
+        }
         if set(experiment) - allowed:
             raise ValueError(f"Unknown experiment settings: {sorted(set(experiment) - allowed)}.")
         if set(payload['split']) != {'train_scenes', 'validation_scenes'}:
@@ -100,6 +105,16 @@ class BEVFormerExperiment:
             raise ValueError("Data and training seeds must agree.")
         if result.train.task_mode != 'detection':
             raise ValueError("BEVFormer training requires task_mode='detection'.")
+        if result.partition_path is not None and (
+            not isinstance(result.partition_path, str) or not result.partition_path
+        ):
+            raise ValueError("Partition path must be a nonempty string or null.")
+        if result.effective_batch_size is not None and (
+            type(result.effective_batch_size) is not int or result.effective_batch_size < 1
+        ):
+            raise ValueError("Effective batch size must be a positive integer or null.")
+        if (result.train_scenes, result.validation_scenes) == (700, 50) and result.partition_path is None:
+            raise ValueError("The 700/50 detector requires the independently frozen experiment partition.")
 
         result.data = replace(
             result.data,

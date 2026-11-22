@@ -13,6 +13,7 @@ from torch import Tensor
 from torch.utils.data import Dataset
 
 from .adversarial_dataset import artifact_sha256
+from .experiment_partition import load_experiment_partition
 from .nuscenes_dataset import CAMERA_CHANNELS
 from .nuscenes_metadata import iter_metadata_records
 from .nuscenes_splits import SceneReference, resolve_official_train_scenes
@@ -28,12 +29,11 @@ class FlowPureDataset(Dataset):
     dataroot : str or Path
         Installed nuScenes root with `v1.0-trainval` metadata and camera files.
     manifest_path : str or Path
-        Existing adversarial scene manifest containing 30 development and 120
-        held-out evaluation scenes. Both partitions are checked against official
-        validation scenes; evaluation images are never indexed here.
+        Independent 700/50/100 experiment partition or historical 30/120
+        adversarial manifest. Evaluation images are never indexed here.
     split : str
         `train` selects all 700 official training scenes; `development` selects
-        the existing 30 development scenes for fixed-noise CFM validation.
+        only the declared development scenes for fixed-noise CFM validation.
     image_size : Tuple[int, int]
         Deterministic detector resize, default `(450, 800)`. Smaller sizes are
         allowed explicitly for tests/profiling and become part of the identity.
@@ -76,8 +76,12 @@ class FlowPureDataset(Dataset):
         development = [SceneReference(**record) for record in manifest['development_scenes']]
         evaluation = [SceneReference(**record) for record in manifest['evaluation_scenes']]
         held_out = development + evaluation
-        if len(train) != 700 or len(development) != 30 or len(evaluation) != 120:
-            raise ValueError("Expected 700 training, 30 development and 120 evaluation scenes.")
+        if manifest.get('schema_version') == 2:
+            manifest = load_experiment_partition(manifest_path, self.dataroot)
+            if train != manifest['train_scenes']:
+                raise ValueError("Purifier training identities differ from the independent partition.")
+        elif len(train) != 700 or len(development) != 30 or len(evaluation) != 120:
+            raise ValueError("Expected historical 700/30/120 scenes or a versioned 700/50/100 partition.")
         if (
             len({scene.token for scene in held_out}) != 150
             or {scene.name for scene in held_out} != set(create_splits_scenes()['val'])

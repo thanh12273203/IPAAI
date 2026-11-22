@@ -18,14 +18,14 @@ class RobustnessEvaluationConfig:
     Attack generation and sanitizer settings will have separate configurations.
     """
 
-    manifest_path: str = 'configs/adversarial/scenes.json'
-    source_path: str = 'logs/adversarial/bevformer_r50_epoch16/frozen/source.json'
+    manifest_path: str = 'configs/nuscenes_official_trainval/partition.json'
+    source_path: str = 'logs/adversarial/bevformer_r50_700train_50dev/frozen/source.json'
     subset: str = 'smoke'
     device: str = 'cpu'
     cpu_threads: int = 2
     dataroot: Optional[str] = None
-    output_dir: str = 'outputs/adversarial/bevformer_r50_epoch16'
-    logging_dir: str = 'logs/adversarial/bevformer_r50_epoch16'
+    output_dir: str = 'outputs/adversarial/bevformer_r50_700train_50dev'
+    logging_dir: str = 'logs/adversarial/bevformer_r50_700train_50dev'
 
     def __post_init__(self) -> None:
         if self.subset not in ('smoke', 'development', 'evaluation'):

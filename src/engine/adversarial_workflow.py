@@ -568,7 +568,10 @@ def freeze_pgd_evaluation(sweep_root: Path, destination: Path, tolerance: float 
     development = {scene['name'] for scene in partition['development_scenes']}
     if set(contract['config']['scenes']) != development:
         raise ValueError("Freezing requires evidence from every development scene.")
-    if contract['checkpoint_sha256'] != partition['checkpoint_sha256'] or contract['contract_sha256'] != partition['contract_sha256']:
+    if source.get('schema_version') == 2:
+        if partition != source.get('experiment_partition'):
+            raise ValueError("Development partition differs from the pretraining detector binding.")
+    elif contract['checkpoint_sha256'] != partition['checkpoint_sha256'] or contract['contract_sha256'] != partition['contract_sha256']:
         raise ValueError("Development partition and sweep checkpoint differ.")
 
     variants = contract['config']['variants']

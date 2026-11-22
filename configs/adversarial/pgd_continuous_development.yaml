@@ -1,12 +1,12 @@
 evaluation:
-  manifest_path: configs/adversarial/scenes.json
-  source_path: logs/adversarial/bevformer_r50_epoch16/frozen/source.json
-  subset: smoke
+  manifest_path: configs/nuscenes_official_trainval/partition.json
+  source_path: logs/adversarial/bevformer_r50_700train_50dev/frozen/source.json
+  subset: development
   device: cuda:0
   cpu_threads: 2
   dataroot: null
-  output_dir: outputs/adversarial/bevformer_r50_epoch16
-  logging_dir: logs/adversarial/bevformer_r50_epoch16
+  output_dir: outputs/adversarial/bevformer_r50_700train_50dev
+  logging_dir: logs/adversarial/bevformer_r50_700train_50dev
 attack:
   objective: classification
   decoder_gradient_policy: full
@@ -15,9 +15,10 @@ attack:
   iterations: 80
   restarts: 1
   random_start: true
-  cameras: [CAM_FRONT]
+  cameras:
+  - CAM_FRONT
   seed: 42
 generation:
   protocol: continuous
   warmup_frames: 0
-  artifact_dir: data/adversarial/bevformer_r50_epoch16
+  artifact_dir: data/adversarial/bevformer_r50_700train_50dev

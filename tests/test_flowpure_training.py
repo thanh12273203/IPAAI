@@ -23,7 +23,13 @@ from src.configs import FlowPureExperiment, FlowPureTrainConfig
 from src.engine import FlowPureTrainer, profile_flowpure
 from src.engine.flowpure_evaluation import _load_purifier
 from src.models import DDPMPlusPlus, FlowVelocityUNet
-from src.utils.data import CAMERA_CHANNELS, FlowPureDataset, ImagePreprocessor, artifact_sha256
+from src.utils.data import (
+    CAMERA_CHANNELS,
+    FlowPureDataset,
+    ImagePreprocessor,
+    artifact_sha256,
+    build_experiment_partition
+)
 
 
 @pytest.fixture(autouse=True)
@@ -42,7 +48,8 @@ def camera_root(tmp_path: Path) -> Path:
     metadata.mkdir()
     splits = create_splits_scenes()
     names = splits['train'] + splits['val']
-    tables = {key: [] for key in ('scene', 'sample', 'sensor', 'calibrated_sensor', 'sample_data')}
+    tables = {key: [] for key in ('scene', 'sample', 'sensor', 'calibrated_sensor', 'sample_data', 'log')}
+    tables['log'].append({'token': 'log', 'location': 'test-location'})
     for index, channel in enumerate(CAMERA_CHANNELS):
         tables['sensor'].append({'token': channel, 'channel': channel, 'modality': 'camera'})
         tables['calibrated_sensor'].append({'token': channel, 'sensor_token': channel})
@@ -55,7 +62,8 @@ def camera_root(tmp_path: Path) -> Path:
             'token': name,
             'first_sample_token': f'{name}-0',
             'last_sample_token': f'{name}-1',
-            'nbr_samples': 2
+            'nbr_samples': 2,
+            'log_token': 'log'
         })
         for index in range(2):
             token = f'{name}-{index}'
@@ -163,6 +171,64 @@ def test_held_out_partition_and_scene_chain_are_enforced(camera_root: Path) -> N
     sample_path.write_text(json.dumps(samples))
     with pytest.raises(ValueError, match="sample chain"):
         _datasets(camera_root)
+
+
+def test_fresh_partition_never_indexes_evaluation_images(camera_root: Path) -> None:
+    partition = build_experiment_partition(camera_root)
+    path = camera_root / 'partition.json'
+    path.write_text(json.dumps(partition))
+    evaluation = {scene['token'] for scene in partition['evaluation_scenes']}
+    records_path = camera_root / 'v1.0-trainval/sample_data.json'
+    records = json.loads(records_path.read_text())
+    for record in records:
+        if record['sample_token'].rsplit('-', 1)[0] in evaluation:
+            record['filename'] = 'evaluation-images-not-installed.jpg'
+
+    records_path.write_text(json.dumps(records))
+    train = FlowPureDataset(camera_root, path, 'train', image_size=(9, 13))
+    development = FlowPureDataset(camera_root, path, 'development', image_size=(9, 13))
+    assert len(train) == 700 * 2 * 6
+    assert len(development) == 50 * 2 * 6
+    assert {scene.token for scene in development.scenes} == {
+        scene['token'] for scene in partition['development_scenes']
+    }
+    assert not {scene.token for scene in train.scenes + development.scenes}.intersection(evaluation)
+    with pytest.raises(ValueError, match='split'):
+        FlowPureDataset(camera_root, path, 'evaluation')
+
+
+def test_automatic_cosine_horizon_counts_partial_windows_and_resumes(camera_root: Path) -> None:
+    train, validation = _datasets(camera_root, count=7)
+    config = replace(
+        _config(camera_root / 'automatic-cosine'),
+        gradient_accumulation_steps=3,
+        scheduler={'name': 'cosine_annealing_lr', 'kwargs': {'T_max': None, 'eta_min': 5e-5}},
+        scheduler_interval='optimizer_step'
+    )
+    reference = FlowPureTrainer(_model(), train, validation, config, device='cpu')
+    assert reference.train_config.scheduler['kwargs']['T_max'] == 4
+    reference.train()
+    interrupted = FlowPureTrainer(
+        _model(),
+        train,
+        validation,
+        replace(config, max_optimizer_steps=1, logging_dir=str(camera_root / 'interrupted-cosine')),
+        device='cpu'
+    )
+    interrupted.train()
+    resumed = FlowPureTrainer(
+        _model(),
+        train,
+        validation,
+        replace(config, logging_dir=str(camera_root / 'interrupted-cosine')),
+        device='cpu'
+    )
+    resumed.load_checkpoint(interrupted.checkpoint_path)
+    resumed.train()
+    assert reference.optimizer_step == resumed.optimizer_step == 4
+    assert reference.scheduler.state_dict() == resumed.scheduler.state_dict()
+    for name, value in reference.model_module.state_dict().items():
+        assert torch.equal(value, resumed.model_module.state_dict()[name])
 
 
 def test_sample_weighted_accumulation_matches_physical_batch(camera_root: Path) -> None:
@@ -453,7 +519,7 @@ def test_flowpure_yaml_and_cli_resolve_global_batch(tmp_path: Path) -> None:
     assert experiment.resolve_train(1).gradient_accumulation_steps == 16
     assert experiment.resolve_train(2).gradient_accumulation_steps == 8
     assert experiment.flow.sigma_max == 0.3
-    assert experiment.flow.sigma == 0.15
+    assert experiment.flow.sigma == 0.025
     assert experiment.model.width == 64
     with pytest.raises(ValueError, match="divisible"):
         experiment.resolve_train(3)

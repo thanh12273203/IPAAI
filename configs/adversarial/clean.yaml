@@ -1,9 +1,9 @@
 evaluation:
-  manifest_path: configs/adversarial/scenes.json
-  source_path: logs/adversarial/bevformer_r50_epoch16/frozen/source.json
-  subset: smoke
-  device: cpu
+  manifest_path: configs/nuscenes_official_trainval/partition.json
+  source_path: logs/adversarial/bevformer_r50_700train_50dev/frozen/source.json
+  subset: development
+  device: cuda:0
   cpu_threads: 2
   dataroot: null
-  output_dir: outputs/adversarial/bevformer_r50_epoch16
-  logging_dir: logs/adversarial/bevformer_r50_epoch16
+  output_dir: outputs/adversarial/bevformer_r50_700train_50dev
+  logging_dir: logs/adversarial/bevformer_r50_700train_50dev

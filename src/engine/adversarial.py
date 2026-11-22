@@ -8,7 +8,7 @@ import tempfile
 import time
 from dataclasses import asdict
 from pathlib import Path
-from typing import Any, Dict, Tuple, Union
+from typing import Any, Dict, Optional, Tuple, Union
 
 from nuscenes.utils.splits import create_splits_scenes
 
@@ -18,14 +18,21 @@ from .evaluator import BEVFormerInference, load_bevformer_inference
 from .temporal import TemporalBEVState
 from ..configs import DataConfig, ModelConfig, RobustnessEvaluationConfig
 from ..utils import NuScenesDetectionMetrics
-from ..utils.data import SceneSplitManifest, bevformer_collate_fn, move_batch_to_device
+from ..utils.data import (
+    SceneSplitManifest,
+    bevformer_collate_fn,
+    experiment_scene_manifest,
+    load_experiment_partition,
+    move_batch_to_device,
+    validate_experiment_partition
+)
 
 
 def _json_bytes(payload: Dict[str, Any]) -> bytes:
     return (json.dumps(payload, sort_keys=True, indent=2, allow_nan=False) + '\n').encode('utf-8')
 
 
-def _checkpoint_source(checkpoint_path: Path) -> Dict[str, Any]:
+def _checkpoint_source(checkpoint_path: Path, partition: Optional[Dict] = None) -> Dict[str, Any]:
     with checkpoint_path.open('rb') as stream:
         before = os.fstat(stream.fileno())
         digest = hashlib.file_digest(stream, 'sha256').hexdigest()
@@ -45,14 +52,28 @@ def _checkpoint_source(checkpoint_path: Path) -> Dict[str, Any]:
     ModelConfig(**contract['model']).validate_data_config(DataConfig(**contract['data']))
     for name in ('train_dataset', 'val_dataset'):
         if 'dataset' in contract[name] or 'indices' in contract[name]:
-            raise ValueError("The frozen 700/150-scene baseline requires complete datasets, not subset identities.")
+            raise ValueError("The frozen baseline requires complete datasets, not subset identities.")
 
     manifest = SceneSplitManifest.from_dict(contract['val_dataset']['manifest'])
     if contract['train_dataset']['manifest'] != contract['val_dataset']['manifest']:
         raise ValueError("Saved training and validation manifests must agree.")
 
     official = create_splits_scenes()
-    if (
+    if partition is not None:
+        expected = experiment_scene_manifest(partition)
+        if manifest != expected:
+            raise ValueError("Checkpoint must use exactly the frozen 700-train/50-development manifest.")
+
+        for dataset, split in (('train_dataset', 'train'), ('val_dataset', 'development')):
+            tokens = contract[dataset].get('sample_tokens')
+            if (
+                not isinstance(tokens, list)
+                or len(tokens) != partition['keyframe_counts'][split]
+                or hashlib.sha256(json.dumps(tokens).encode('utf-8')).hexdigest() != partition['sample_order_sha256'][split]
+            ):
+                raise ValueError("Checkpoint sample population/order differs from the pretraining partition.")
+
+    elif (
         manifest.dataset_version != 'v1.0-trainval'
         or {scene.name for scene in manifest.train_scenes} != set(official['train'])
         or {scene.name for scene in manifest.validation_scenes} != set(official['val'])
@@ -60,7 +81,7 @@ def _checkpoint_source(checkpoint_path: Path) -> Dict[str, Any]:
         raise ValueError("The baseline must use all 700 official training and 150 validation scenes.")
 
     return {
-        'schema_version': 1,
+        'schema_version': 1 if partition is None else 2,
         'checkpoint_path': str(checkpoint_path),
         'checkpoint_sha256': digest,
         'checkpoint_bytes': before.st_size,
@@ -69,11 +90,20 @@ def _checkpoint_source(checkpoint_path: Path) -> Dict[str, Any]:
         'optimizer_step': checkpoint['optimizer_step'],
         'run_name': checkpoint['run_name'],
         'contract_sha256': hashlib.sha256(_json_bytes(contract)).hexdigest(),
-        'contract': contract
+        'contract': contract,
+        **({} if partition is None else {'experiment_partition': partition})
     }
 
 
 def _scene_partition(source: Dict[str, Any], seed: int, smoke_scene_count: int) -> Dict[str, Any]:
+    if source.get('schema_version') == 2:
+        partition = source['experiment_partition']
+        validate_experiment_partition(partition)
+        if seed != partition['seed'] or smoke_scene_count != partition['smoke_scene_count']:
+            raise ValueError("Use the pretraining partition seed and smoke count; do not repartition after training.")
+
+        return partition
+
     if type(seed) is not int or seed < 0:
         raise ValueError("`seed` must be a nonnegative integer.")
     if type(smoke_scene_count) is not int or not 1 <= smoke_scene_count <= 30:
@@ -138,23 +168,28 @@ def freeze_adversarial_experiment(
     source_path: Union[str, Path],
     *,
     seed: int = 42,
-    smoke_scene_count: int = 2
+    smoke_scene_count: int = 2,
+    partition_path: Optional[Union[str, Path]] = None
 ) -> Tuple[Dict[str, Any], Dict[str, Any]]:
     """
-    Pin the completed detector and partition its official validation scenes.
+    Pin a completed detector to its independent or historical scene partition.
 
     Parameters
     ----------
     checkpoint_path : str or Path
         Explicit epoch-16 full checkpoint; never resolved through latest-file lookup.
     manifest_path : str or Path
-        Shared scene partition destination, normally `configs/adversarial/scenes.json`.
+        Scene partition destination; reuse the independent partition for fresh runs.
     source_path : str or Path
         Immutable checkpoint contract snapshot under `logs/adversarial`.
     seed : int
-        Local random seed for selecting 30 development and 120 evaluation scenes.
+        Must match an independent partition; otherwise selects historical 30/120 scenes.
     smoke_scene_count : int
         Number of complete development scenes selected for smoke tests.
+    partition_path : str or Path, optional
+        Independent 700/50/100 partition frozen before training. Required for
+        the new 700/50 checkpoint; omission retains historical 700/150 behavior.
+        May equal `manifest_path`; existing contents remain immutable.
 
     Returns
     -------
@@ -172,7 +207,8 @@ def freeze_adversarial_experiment(
     if len({path.resolve() for path in (checkpoint_path, manifest_path, source_path)}) != 3:
         raise ValueError("Checkpoint, manifest, and source paths must be distinct.")
 
-    source = _checkpoint_source(checkpoint_path)
+    partition = None if partition_path is None else load_experiment_partition(partition_path)
+    source = _checkpoint_source(checkpoint_path, partition)
     manifest = _scene_partition(source, seed, smoke_scene_count)
     _check_existing(source_path, source)
     _check_existing(manifest_path, manifest)
@@ -209,7 +245,11 @@ def load_adversarial_experiment(
     """
     source = json.loads(Path(source_path).read_text(encoding='utf-8'))
     manifest = json.loads(Path(manifest_path).read_text(encoding='utf-8'))
-    actual = _checkpoint_source(Path(source['checkpoint_path']))
+    if source.get('schema_version') not in (1, 2):
+        raise ValueError("Unsupported frozen source schema.")
+
+    partition = source.get('experiment_partition') if source['schema_version'] == 2 else None
+    actual = _checkpoint_source(Path(source['checkpoint_path']), partition)
     if actual != source:
         raise ValueError("Frozen checkpoint provenance or saved contract does not match.")
     if manifest != _scene_partition(actual, manifest['seed'], manifest['smoke_scene_count']):
@@ -219,13 +259,28 @@ def load_adversarial_experiment(
 
 
 def _load_frozen_inference(source: Dict[str, Any], config: RobustnessEvaluationConfig) -> BEVFormerInference:
+    options = {}
+    if source.get('schema_version') == 2:
+        partition = load_experiment_partition(
+            config.manifest_path,
+            dataroot=config.dataroot or source['contract']['data']['dataroot']
+        )
+        if partition != source['experiment_partition']:
+            raise ValueError("Inference partition differs from the frozen detector binding.")
+
+        options['evaluation_manifest'] = experiment_scene_manifest(partition, config.subset)
+
     inference = load_bevformer_inference(
         source['checkpoint_path'],
         device=config.device,
         dataroot=config.dataroot,
-        expected_sha256=source['checkpoint_sha256']
+        expected_sha256=source['checkpoint_sha256'],
+        **options
     )
-    if inference.dataset.sample_tokens != source['contract']['val_dataset']['sample_tokens']:
+    if (
+        source.get('schema_version') != 2
+        and inference.dataset.sample_tokens != source['contract']['val_dataset']['sample_tokens']
+    ):
         raise ValueError("Installed sample order differs from the frozen detector dataset.")
 
     return inference
