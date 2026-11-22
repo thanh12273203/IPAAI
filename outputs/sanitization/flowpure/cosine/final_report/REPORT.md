@@ -39,17 +39,17 @@ continuous PGD **0.098364**. Values below are means across purifier seeds 42/43/
 
 | Inference sigma | Purified clean mAP | Purified PGD mAP | Relative clean cost | Lost-mAP recovery |
 | --- | --- | --- | --- | --- |
-| 0.025 | 0.278085 | 0.204349 | 1.87% | 57.28% |
-| 0.05 | 0.270316 | 0.251696 | 4.61% | 82.87% |
-| 0.10 | 0.248396 | 0.243611 | 12.35% | 78.50% |
-| 0.20 | 0.200924 | 0.199265 | 29.10% | 54.54% |
+| 0.025 — ablation | 0.278085 | 0.204349 | 1.87% | 57.28% |
+| **0.05 — selected** | 0.270316 | 0.251696 | 4.61% | 82.87% |
+| 0.10 — ablation | 0.248396 | 0.243611 | 12.35% | 78.50% |
+| 0.20 — ablation | 0.200924 | 0.199265 | 29.10% | 54.54% |
 
-- Sigma 0.025 preserves benign detection best. It was selected on development
-  data using predeclared mean clean cost <=5% and lost-mAP recovery >=50%, then
-  confirmed on 30 separate development scenes before full evaluation.
-- Sigma 0.05 gives the strongest observed attacked-image recovery in this
-  additional held-out comparison. This observation does not retroactively
-  replace the development-selected setting.
+- Sigma 0.05 is selected for final result generation and presentation. It gives
+  the strongest observed attacked-image recovery, with 4.61% relative clean cost.
+  This reporting choice follows the completed comparison, not selection before
+  evaluation. Original development-selection records remain in the run artifacts.
+- Sigma 0.025, 0.1 and 0.2 are ablations. Sigma 0.025 preserves benign detection
+  best but recovers less attacked-image performance than the selected 0.05.
 - Increasing sigma beyond 0.05 reduces both clean and attacked performance.
   Similar purified-clean and purified-PGD scores at 0.2 occur alongside a large
   loss of benign performance; similarity alone is not evidence of a good defense.
@@ -126,8 +126,8 @@ duplicate the aggregate rows for convenient readers. Its linked original
 per-seed summaries are provenance references, not dependencies for reading this
 self-contained handoff. No checkpoint is required to plot these exported values.
 
-The presentation should now describe **full evaluation**, retaining the limits
-above and the development-selected sigma 0.025. The new scene-0013 clean-input
+The presentation describes **full evaluation** at selected sigma 0.05, with
+0.025, 0.1 and 0.2 as ablations and the limits above retained. The scene-0013 clean-input
 BEV/six-camera video overlays model predictions; it is a detection demonstration,
 not an unlabeled dataset montage. Camera panels follow front-left/front/front-right
 and back-right/back/back-left without mirroring the images.

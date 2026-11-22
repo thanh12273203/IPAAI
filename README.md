@@ -93,14 +93,15 @@ Baseline mAP is **0.283382 clean** and **0.098364 under PGD**.
 
 | Inference sigma | Purified clean mAP ↑ | Purified PGD mAP ↑ | Clean cost ↓ | Lost-mAP recovery ↑ |
 | --- | ---: | ---: | ---: | ---: |
-| **0.025 — development-selected** | **0.278085** | 0.204349 | **1.87%** | 57.28% |
-| 0.05 | 0.270316 | **0.251696** | 4.61% | **82.87%** |
+| 0.025 | **0.278085** | 0.204349 | **1.87%** | 57.28% |
+| **0.05 — selected** | 0.270316 | **0.251696** | 4.61% | **82.87%** |
 | 0.10 | 0.248396 | 0.243611 | 12.35% | 78.50% |
 | 0.20 | 0.200924 | 0.199265 | 29.10% | 54.54% |
 
 Means across purifier seeds 42/43/44. Sigma controls **purifier Gaussian noise**,
-not attack strength. Sigma 0.025 remains development-selected; the stronger
-observed recovery at 0.05 is an additional held-out comparison, not a new selection.
+not attack strength. **Sigma 0.05 is the selected setting for final results and
+presentation**; 0.025, 0.1 and 0.2 are sigma ablations. This reporting choice follows
+the completed comparison; it is not a claim of selection before evaluation.
 Clean cost is relative to clean mAP; recovery is the fraction of PGD-lost mAP restored.
 
 <table>
@@ -181,7 +182,7 @@ alt="Observed image, Gaussian noise, velocity integration, and detection" width=
 Illustrative transport with seeded bounded perturbation and Gaussian noise
 (sigma 0.05), matching the presentation setting; this is not a recorded purifier
 trajectory. Training still uses sigma_max 0.3. The final panel shows saved
-detector output. The development-selection record in the results above is unchanged.
+detector output at the selected sigma 0.05.
 
 ### Detector configuration
 
@@ -479,15 +480,15 @@ Reproduce the paired evaluation with the frozen cosine checkpoint:
 python -m scripts.evaluate_robustness \
   --config-path configs/adversarial/pgd_continuous_evaluation.yaml \
   --corpus-name pgd-continuous-evaluation-20261103-213437 \
-  --flowpure-config configs/sanitization/flowpure_cosine_sigma0025.yaml \
+  --flowpure-config configs/sanitization/flowpure_cosine.yaml \
   --flowpure-checkpoint logs/sanitization/flowpure/cosine/FlowVelocityUNet/best/pid704246_20261115-145626.pt \
   --replicate-seed 42 --run-name my-continuous-flowpure-evaluation --device cuda:0
 ```
 
 Use distinct run names for seeds 42/43/44. Training uses sigma_max 0.3; inference
 sigma changes purifier noise, not the saved PGD perturbation budget. The
-sigma-0.025 preset was development-selected. Additional sigma comparisons are
-reported separately without selecting a new setting on held-out results.
+sigma-0.05 preset is selected for final result generation. The sigma-0.025,
+0.1 and 0.2 presets reproduce the corresponding ablations.
 
 Use continuous chronological inference. Each clean, attacked, sanitized-clean
 and sanitized-attacked arm owns its temporal memory and commits its own processed

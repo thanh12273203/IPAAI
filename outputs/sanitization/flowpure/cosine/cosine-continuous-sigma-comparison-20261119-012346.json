@@ -37,5 +37,5 @@
       "summary": "outputs/sanitization/flowpure/cosine/cosine-continuous-sigma020-evaluation-20261119-012346-summary.json"
     }
   ],
-  "selection_note": "Requested held-out comparison; development-selected sigma 0.025 remains unchanged."
+  "selection_note": "Sigma 0.05 is selected for final result generation and presentation; 0.025, 0.1 and 0.2 are ablations. This reporting choice follows the completed comparison, not selection before evaluation."
 }

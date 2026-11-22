@@ -129,7 +129,7 @@ def export_flowpure_report(comparison_path: Path, output_dir: Path) -> Path:
             'lost_map_recovery': '(sanitized_pgd_mAP - pgd_mAP) / (clean_mAP - pgd_mAP)'
         },
         'uncertainty': 'Population standard deviation across three purifier seeds (ddof=0), not scene uncertainty or confidence intervals.',
-        'selection': 'Sigma 0.025 was development-selected; other sigmas are additional held-out comparisons, not retuning.',
+        'selection': 'Sigma 0.05 is selected for final result generation and presentation; 0.025, 0.1 and 0.2 are ablations. This reporting choice follows the completed comparison, not selection before evaluation.',
         'comparison_source': {'path': str(comparison_path), 'sha256': hashlib.sha256(comparison_path.read_bytes()).hexdigest()},
         'sources': sources,
         'identity': reference,

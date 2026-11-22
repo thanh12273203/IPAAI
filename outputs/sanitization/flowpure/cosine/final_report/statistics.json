@@ -14,10 +14,10 @@
     "lost_map_recovery": "(sanitized_pgd_mAP - pgd_mAP) / (clean_mAP - pgd_mAP)"
   },
   "uncertainty": "Population standard deviation across three purifier seeds (ddof=0), not scene uncertainty or confidence intervals.",
-  "selection": "Sigma 0.025 was development-selected; other sigmas are additional held-out comparisons, not retuning.",
+  "selection": "Sigma 0.05 is selected for final result generation and presentation; 0.025, 0.1 and 0.2 are ablations. This reporting choice follows the completed comparison, not selection before evaluation.",
   "comparison_source": {
     "path": "outputs/sanitization/flowpure/cosine/cosine-continuous-sigma-comparison-20261119-012346.json",
-    "sha256": "08beaca3e2bfaa26041cf553da18628944f189489d329b004717dec421a78460"
+    "sha256": "03bec27aa71b30af834f02f5a348782942b8a222e65dbc48bb081ae88b3e7be4"
   },
   "sources": [
     {

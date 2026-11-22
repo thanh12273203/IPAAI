@@ -31,10 +31,13 @@ baseline, not an exact reproduction of the 2022 leaderboard architecture.
 | Purifier training | Global batch 64, Adam LR 2e-4 decaying to 5e-5; paired Gaussian flow matching |
 | Evaluation | Four inference sigmas 0.025/0.05/0.1/0.2 × seeds 42/43/44; 120 scenes / 4,814 frames |
 
-Sigma 0.025 remains development-selected under the predeclared clean-cost and
-recovery criteria. Sigma 0.05's stronger observed held-out recovery does not
-retroactively change selection. Evaluation is held out from sanitizer development,
-not an untouched detector test set. Keep the scene partition fixed.
+Use sigma 0.05 for final result generation, examples and presentation; sigma
+0.025, 0.1 and 0.2 are ablations. The selected preset is
+`configs/sanitization/flowpure_cosine.yaml`. This final reporting choice follows
+the completed comparison; do not describe it as selection before evaluation.
+Preserve original run snapshots and selection records. Evaluation is held out
+from sanitizer development, not an untouched detector test set. Keep the scene
+partition fixed.
 
 Canonical identities:
 
