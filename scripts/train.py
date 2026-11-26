@@ -46,7 +46,7 @@ def parse_args() -> argparse.Namespace:
 
     # Processing arguments
     parser.add_argument('--device', help="Override the configured device: auto, cpu, cuda, or cuda:N")
-    parser.add_argument('--num-processes', type=int, help="Local worker count; defaults to at most two visible GPUs, or one CPU worker")
+    parser.add_argument('--num-processes', type=int, help="Local worker count; defaults to the configured effective batch with available GPUs, or one CPU worker")
     return parser.parse_args()
 
 
@@ -249,7 +249,9 @@ if __name__ == '__main__':
             requested_device = 'cuda' if torch.cuda.is_available() else 'cpu'
 
         selected_device = torch.device(requested_device)
-        default_workers = min(2, torch.cuda.device_count()) if selected_device.type == 'cuda' and selected_device.index is None else 1
+        batch_per_worker = experiment.train.batch_size * experiment.train.gradient_accumulation_steps
+        preferred_workers = experiment.effective_batch_size // batch_per_worker if experiment.effective_batch_size else 2
+        default_workers = min(preferred_workers, torch.cuda.device_count()) if selected_device.type == 'cuda' and selected_device.index is None else 1
         world_size = int(os.environ['WORLD_SIZE']) if torchrun else args.num_processes or default_workers
         if args.num_processes is not None and (args.num_processes < 1 or torchrun):
             raise ValueError("--num-processes must be positive and is only used for direct Python launches.")

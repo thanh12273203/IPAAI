@@ -61,7 +61,8 @@ experiment results.
 
 ## Results
 
-Training and evaluation are pending. The experiment evaluates **100 scenes /
+Detector training is in progress; evaluation is pending. The experiment uses
+**100 scenes /
 4,008 keyframes**, with four inference sigmas and three paired purifier seeds.
 The main configuration is selected on the separate 50-scene development set.
 
@@ -142,7 +143,7 @@ The main terminal preset is [configs/train_BEVFormer.yaml](configs/train_BEVForm
 | Optimization | AdamW, LR 0.0002, backbone LR ×0.1, gradient clipping at 35 |
 | Schedule | 500-update warmup followed by cosine decay |
 
-With two GPUs, effective batch size is 2. In general it is
+With four GPUs, effective batch size is 4. In general it is
 `batch_per_gpu × GPU_count × accumulation_steps`; learning rate is not scaled
 automatically. The notebooks declare their own settings and do not load the
 terminal YAML. Treat the chosen YAML or saved checkpoint contract as authoritative.
@@ -254,8 +255,8 @@ python -m scripts.overfit --scene --precision fp32
 Measure the configured training path before allocating a full run:
 
 ```bash
-CUDA_VISIBLE_DEVICES=0,1 python -m scripts.train \
-  --config-path configs/train_BEVFormer.yaml --num-processes 2 --estimate-only
+CUDA_VISIBLE_DEVICES=0,1,2,3 python -m scripts.train \
+  --config-path configs/train_BEVFormer.yaml --num-processes 4 --estimate-only
 ```
 
 Use GPUs assigned to your allocation. The probe reports projected runtime and
@@ -266,15 +267,15 @@ preemption, exports, and changing cluster load; the budget check is informationa
 Launch training with local spawning or `torchrun`:
 
 ```bash
-python -m scripts.train --config-path configs/train_BEVFormer.yaml --num-processes 2
+python -m scripts.train --config-path configs/train_BEVFormer.yaml --num-processes 4
 
 # Equivalent distributed launcher:
-torchrun --standalone --nproc-per-node=2 --module scripts.train \
+torchrun --standalone --nproc-per-node=4 --module scripts.train \
   --config-path configs/train_BEVFormer.yaml
 ```
 
-The preset requires global batch two. A single-worker run needs accumulation
-two to preserve that batch and schedule; setting only `--num-processes 1` is
+The preset requires global batch four. A single-worker run needs accumulation
+four to preserve that batch and schedule; setting only `--num-processes 1` is
 insufficient. The startup estimate runs by default; `--skip-runtime-estimate`
 skips it.
 For long jobs, start `tmux new -s bevformer`, run the command, and detach with
@@ -286,7 +287,7 @@ For long jobs, start `tmux new -s bevformer`, run the command, and detach with
 Resume using a **full trainer checkpoint** and the same worker count:
 
 ```bash
-torchrun --standalone --nproc-per-node=2 --module scripts.train \
+torchrun --standalone --nproc-per-node=4 --module scripts.train \
   --config-path configs/train_BEVFormer.yaml \
   --checkpoint-path logs/EXPERIMENT/BEVFormer/checkpoints/RUN.pt
 ```
@@ -318,25 +319,26 @@ The preset is [configs/sanitization/flowpure.yaml](configs/sanitization/flowpure
 | --- | --- |
 | Velocity model | Width-64 compact U-Net, multipliers `[1, 2, 2, 4]`, two blocks per scale |
 | Training | Ten epochs, FP32, Adam LR 2e-4, cosine decay to 5e-5 |
-| Global batch | 64: four images per GPU × two GPUs × accumulation eight |
+| Global batch | 64: four images per GPU × four GPUs × accumulation four |
 | Objective | Gaussian flow matching, sigma_max 0.3, velocity MSE |
 | Training / validation noise seeds | 42 / 43 |
 | Inference | All six cameras, ten Euler intervals, camera batch four, FP32/TF32 off |
 
 ```bash
-torchrun --standalone --nproc-per-node=2 --module scripts.train_flowpure \
+torchrun --standalone --nproc-per-node=4 --module scripts.train_flowpure \
   --config-path configs/sanitization/flowpure.yaml --profile-only
 
-torchrun --standalone --nproc-per-node=2 --module scripts.train_flowpure \
+torchrun --standalone --nproc-per-node=4 --module scripts.train_flowpure \
   --config-path configs/sanitization/flowpure.yaml --train
 ```
 
 Run the training command at Stage 3. Scheduler horizons are computed from the
-actual loader and successful optimizer updates. Two-GPU preparation profiles
-project approximately 255 hours for detector training/validation and 34 hours
-for the purifier. These short probes exclude queueing and variable contention;
-the detector requires more than the preset's one-week allocation. Detailed
-checks are in the [preparation report](outputs/preparation/REPORT.md).
+actual loader and successful optimizer updates. Use four GPUs for both models;
+the detector has 112,528 planned updates over 16 epochs and the purifier has
+26,380 over ten epochs. Runtime depends on measured four-GPU throughput and
+serial development validation. Profile before launch; the one-week budget is
+informational. Detailed checks are in the
+per-run `runtime_estimate.json` reports under the configured log/output folders.
 
 Compare the best development-CFM checkpoint and completed epoch-ten checkpoint
 at sigmas **0.025, 0.05, 0.1, 0.2**, with inference seeds **42, 43, 44**.
@@ -428,11 +430,11 @@ Generate the development and evaluation corpora at Stage 2:
 ```bash
 python -m scripts.generate_adversarial parallel-corpus \
   --config-path configs/adversarial/pgd_continuous_development.yaml \
-  --devices cuda:0 cuda:1 --run-name pgd-continuous-development
+  --devices cuda:0 cuda:1 cuda:2 cuda:3 --run-name pgd-continuous-development
 
 python -m scripts.generate_adversarial parallel-corpus \
   --config-path configs/adversarial/pgd_continuous_evaluation.yaml \
-  --devices cuda:0 cuda:1 --run-name pgd-continuous-evaluation
+  --devices cuda:0 cuda:1 cuda:2 cuda:3 --run-name pgd-continuous-evaluation
 ```
 
 Keep evaluation performance reports and videos unopened until the Stage 3

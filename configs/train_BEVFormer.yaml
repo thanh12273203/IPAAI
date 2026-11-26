@@ -1,7 +1,6 @@
 # BEVFormer training with 700 train / 50 development / 100 evaluation scenes.
 # Repository-relative paths for scripts.train, local spawning, torchrun, and tmux.
-# Paper: batch 1 per GPU; no accumulation specified (use 1). Two GPUs give global batch 2.
-# The official launch uses 8 GPUs/global batch 8; this two-GPU run differs in global batch.
+# Batch 1 per GPU with no accumulation. Four GPUs give global batch 4.
 # Notebooks declare their settings directly in cells and do not load this file.
 experiment:
   name: 'bevformer_r50_700train_50dev'
@@ -10,8 +9,8 @@ experiment:
   output_dir: 'outputs/bevformer_r50_700train_50dev'
   resume_checkpoint: null
   partition_path: 'configs/nuscenes_official_trainval/partition.json'
-  effective_batch_size: 2
-  wall_time_budget_hours: 168  # one-week allocation on two GPUs
+  effective_batch_size: 4
+  wall_time_budget_hours: 168  # one-week allocation on four GPUs
 
 # All official train; only the frozen 50 development scenes for validation.
 split:
@@ -107,7 +106,7 @@ train:
   eval_steps: 0
   validate_at_epoch_end: true
   checkpoint_steps: 0
-  logging_steps: 1000
+  logging_steps: 500
   logging_dir: 'logs/bevformer_r50_700train_50dev'
   num_workers: 0  # per GPU; increase after measuring host memory and input throughput
   pin_memory: true
