@@ -1,0 +1,36 @@
+{
+  "schema": "detector_training_summary_v1",
+  "logging_csv": "logs/bevformer_r50_700train_50dev/BEVFormer/logging/20261122-024307-212330.csv",
+  "logging_csv_sha256": "da18ee4c9d11274e6837aefe550f9a338197208efc31a1aa6d18505d53e979e0",
+  "updates_jsonl": "logs/bevformer_r50_700train_50dev/BEVFormer/20261122-024307-212330/updates.jsonl",
+  "num_epochs": 16,
+  "final_optimizer_step": 112488,
+  "final_micro_step": 112528,
+  "skipped_amp_updates": 40,
+  "logged_micro_records": 112528,
+  "peak_allocated_mib": 6328.70068359375,
+  "peak_reserved_mib": 7244.0,
+  "best_val_loss": {
+    "epoch": 6,
+    "step": 42184,
+    "val_loss": 7.12929995496554,
+    "val_mAP": 0.243475486298857
+  },
+  "best_val_mAP": {
+    "epoch": 12,
+    "step": 84365,
+    "val_mAP": 0.2617892619682197,
+    "val_loss": 7.701926164193822
+  },
+  "final_epoch": {
+    "epoch": 16,
+    "step": 112488,
+    "learning_rate": 2.000628495264307e-07,
+    "train_loss": 3.213348546812276,
+    "val_loss": 8.34429820315715,
+    "val_mAP": 0.25601908081024716,
+    "val_mATE": 0.7738231723383363,
+    "val_mASE": 0.2721440375990857,
+    "val_mAOE": 0.5294919501927855
+  }
+}

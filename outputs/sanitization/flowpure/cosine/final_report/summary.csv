@@ -1,5 +1,0 @@
-sigma,purified_clean_mAP,purified_pgd_mAP,relative_clean_cost,lost_map_recovery,summary
-0.025,0.2780845211482191,0.20434940729132284,0.018695100388930897,0.5728381170744001,outputs/sanitization/flowpure/cosine/cosine-continuous-evaluation-20261118-140655-summary.json
-0.05,0.2703155156817452,0.2516956968316874,0.04611037362268455,0.8287380113132009,outputs/sanitization/flowpure/cosine/cosine-continuous-sigma005-evaluation-20261119-012346-summary.json
-0.1,0.2483961727670038,0.24361134520737218,0.12345936992667636,0.7850432520039666,outputs/sanitization/flowpure/cosine/cosine-continuous-sigma010-evaluation-20261119-012346-summary.json
-0.2,0.2009238370598061,0.19926468855647092,0.29097978937722496,0.5453559426714123,outputs/sanitization/flowpure/cosine/cosine-continuous-sigma020-evaluation-20261119-012346-summary.json

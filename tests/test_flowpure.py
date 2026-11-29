@@ -636,13 +636,13 @@ def test_development_selection_applies_thresholds_coalescing_and_tie_breakers(tm
         path.write_text(json.dumps(payload), encoding='utf-8')
         return path
 
-    # Zero threshold tolerance rejects 0.0500001 clean cost and 0.4999999 recovery;
+    # Zero threshold tolerance rejects 0.1000001 clean cost and 0.7499999 recovery;
     # exact tie on mAP and clean cost breaks via controlled latency (> 1 ms diff).
     rows = [
-        {'purifier_checkpoint_sha256': 'ckpt-a', 'sigma': 0.025, 'steps': 2, 'purified_clean_mAP': 0.27, 'purified_pgd_mAP': 0.24, 'relative_clean_cost': 0.0500001, 'lost_map_recovery': 0.80, 'summary': 's1'},
-        {'purifier_checkpoint_sha256': 'ckpt-a', 'sigma': 0.025, 'steps': 5, 'purified_clean_mAP': 0.27, 'purified_pgd_mAP': 0.24, 'relative_clean_cost': 0.04, 'lost_map_recovery': 0.4999999, 'summary': 's2'},
-        {'purifier_checkpoint_sha256': 'ckpt-a', 'sigma': 0.05, 'steps': 10, 'purified_clean_mAP': 0.268, 'purified_pgd_mAP': 0.23, 'relative_clean_cost': 0.045, 'lost_map_recovery': 0.72, 'summary': 's3'},
-        {'purifier_checkpoint_sha256': 'ckpt-a', 'sigma': 0.05, 'steps': 5, 'purified_clean_mAP': 0.268, 'purified_pgd_mAP': 0.23, 'relative_clean_cost': 0.045, 'lost_map_recovery': 0.72, 'summary': 's4'}
+        {'purifier_checkpoint_sha256': 'ckpt-a', 'sigma': 0.025, 'steps': 2, 'purified_clean_mAP': 0.27, 'purified_pgd_mAP': 0.24, 'relative_clean_cost': 0.1000001, 'lost_map_recovery': 0.80, 'summary': 's1'},
+        {'purifier_checkpoint_sha256': 'ckpt-a', 'sigma': 0.025, 'steps': 5, 'purified_clean_mAP': 0.27, 'purified_pgd_mAP': 0.24, 'relative_clean_cost': 0.08, 'lost_map_recovery': 0.7499999, 'summary': 's2'},
+        {'purifier_checkpoint_sha256': 'ckpt-a', 'sigma': 0.05, 'steps': 10, 'purified_clean_mAP': 0.268, 'purified_pgd_mAP': 0.23, 'relative_clean_cost': 0.085, 'lost_map_recovery': 0.78, 'summary': 's3'},
+        {'purifier_checkpoint_sha256': 'ckpt-a', 'sigma': 0.05, 'steps': 5, 'purified_clean_mAP': 0.268, 'purified_pgd_mAP': 0.23, 'relative_clean_cost': 0.085, 'lost_map_recovery': 0.78, 'summary': 's4'}
     ]
     comp_path = write_comparison(tmp_path / 'dev-comp.json', rows)
     lat_path = write_latency(tmp_path / 'lat-a.json', 'ckpt-a', {(0.05, 10): 0.800, (0.05, 5): 0.410})

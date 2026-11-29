@@ -5,16 +5,19 @@
 Read this file at the start of each session. Use [README.md](README.md) for
 setup, workflows, references and the completed comparison. Detailed measurements,
 portable statistics and the checkpoint-derived architecture are in
-`outputs/sanitization/flowpure/cosine/final_report/`. Preserve original run
+`outputs/sanitization/flowpure/700train_50dev/final_report/` (100-scene
+evaluation) and `outputs/sanitization/flowpure/700train_50dev/dev-full50-20261127-report/`
+(full 50-scene development 4-sigma × 2/5/10-step sweep). Preserve original run
 snapshots and experimental provenance; resolve identities from saved contracts,
 not mutable presets.
 
 This repository implements a reduced BEVFormer-style camera-only 3D detector
 and Gaussian FlowPure inference-time sanitization on nuScenes. The scoped study
 is complete: detector training, continuous classification PGD, independent
-replay, purifier training and paired evaluation. No additional training, attack
-study or architecture search is scheduled. It is a repository-owned research
-baseline, not an exact reproduction of the 2022 leaderboard architecture.
+replay, purifier training, 50-scene development selection and 100-scene paired
+evaluation. No additional training, attack study or architecture search is
+scheduled. It is a repository-owned research baseline, not an exact reproduction
+of the 2022 leaderboard architecture.
 
 ### Frozen experiment
 
@@ -23,34 +26,51 @@ baseline, not an exact reproduction of the 2022 leaderboard architecture.
 | Detector | Epoch-16 ResNet50, width 256, six BEV encoder and six decoder layers, 300 queries |
 | Inputs | Six 450×800 RGB cameras; up to three previous annotated keyframes |
 | Features / BEV | FPN strides 16/32/64; 100×100 grid; x/y range `[-51.2, 51.2]` m |
-| Detector data | 700 official training scenes; all 150 official validation scenes monitored |
-| Sanitizer partition | 30 development / 120 evaluation scenes from official validation |
+| Detector data | 700 official training scenes (`28,130` frames); 50 development scenes (`2,011` frames) monitored |
+| Detector training | Four GPUs, batch 1/GPU, accumulation 1 (global batch 4); 16 epochs / 112,488 updates (40 AMP skips) |
+| Sanitizer partition | 50 development (`2,011` frames) / 100 evaluation (`4,008` frames) scenes from official validation |
 | Primary PGD | CAM_FRONT, RGB Linf `5/255`, step `0.5/255`, 80 updates, one uniform random start, seed 42, FP32 |
 | Temporal attack | Continuous attacked history, zero clean warmup, full current-frame decoder gradients; previous BEV detached |
 | Purifier | Compact width-64 U-Net, multipliers `[1,2,2,4]`, two blocks/scale; ten epochs / 26,380 updates |
-| Purifier training | Global batch 64, Adam LR 2e-4 decaying to 5e-5; paired Gaussian flow matching |
-| Evaluation | Four inference sigmas 0.025/0.05/0.1/0.2 × seeds 42/43/44; 120 scenes / 4,814 frames |
+| Purifier training | Global batch 64 (4×4×4), Adam LR 2e-4 decaying to 5e-5; paired Gaussian flow matching (`sigma_max=0.3`) |
+| Development sweep | Four sigmas 0.025/0.05/0.1/0.2 × 2/5/10 Euler steps × seeds 42/43/44; 50 dev scenes / 2,011 frames |
+| Final evaluation | Two 2-step operating points (`sigma=0.05` & `sigma=0.025`) × seeds 42/43/44; 100 eval scenes / 4,008 frames |
 
-Use sigma 0.05 for final result generation, examples and presentation; sigma
-0.025, 0.1 and 0.2 are ablations. The selected preset is
-`configs/sanitization/flowpure_cosine.yaml`. This final reporting choice follows
-the completed comparison; do not describe it as selection before evaluation.
-Preserve original run snapshots and selection records. Evaluation is held out
-from sanitizer development, not an untouched detector test set. Keep the scene
-partition fixed.
+Use `sigma=0.05` with `2` Euler steps (`configs/sanitization/flowpure_sigma005.yaml`)
+as the fast qualifying configuration (`<= 10%` clean cost, `>= 75%` recovery on
+development; `82.47%` recovery, `6.76%` clean cost, `905.3 ms` total on 100-scene
+evaluation); `sigma=0.025` with `2` steps is the low-clean-cost comparison
+(`58.35%` recovery, `2.78%` clean cost, `893.6 ms` total). Under raw development
+mAP (`dev-full50-20261128-selection.json`), `sigma=0.05` at 5 steps led 2 steps
+by `+0.0010` mAP at `2.1×` higher total latency (`1874.9 ms`). Preserve original
+run snapshots and selection records. The 100 evaluation scenes form an internal
+evaluation/test partition of official nuScenes validation with prior experimental
+exposure, not the official nuScenes test set. Keep the scene partition fixed.
 
 Canonical identities:
 
-- Detector source: `logs/adversarial/bevformer_r50_epoch16/frozen/source.json`;
+- Scene partition: `configs/nuscenes_official_trainval/partition.json` (seed 42;
+  SHA256 `f376acf7bc56f0f1720faf204221740f1a9013b28d1873320fd17fec7913ef8c`);
+  detector manifest: `configs/nuscenes_official_trainval/scenes.json`.
+- Detector source: `logs/adversarial/bevformer_r50_700train_50dev/frozen/source.json`;
+  checkpoint: `logs/bevformer_r50_700train_50dev/BEVFormer/checkpoints/20261122-024307-212330.pt`
+  (SHA256 `920af9d1a26b79aa1b14d381596185d4f9dd25ae909ed31c7ae010eae39c11cd`);
   portable architecture: `final_report/frozen_detector.json` under the report root.
-- Scene partition: `configs/adversarial/scenes.json`.
-- Primary corpus: `pgd-continuous-evaluation-20261103-213437` under
-  `{data,logs,outputs}/adversarial/bevformer_r50_epoch16/`.
+- Primary corpora: `pgd-continuous-development-20261126` (50 scenes / 2,011 frames)
+  and `pgd-continuous-evaluation-20261126` (100 scenes / 4,008 frames;
+  `records_sha256` `4125cb63e6e790a6a458c89741a4743d05c221f238650f24cc71ada4e06947e9`)
+  under `{data,logs,outputs}/adversarial/bevformer_r50_700train_50dev/`.
 - Purifier weights:
-  `logs/sanitization/flowpure/cosine/FlowVelocityUNet/best/pid704246_20261115-145626.pt`.
-  SHA256: `91e2e23c49fca67eb5c5341431d2499a387ccdc8fa3ae41b0516c324a465b636`.
-- Combined comparison:
-  `outputs/sanitization/flowpure/cosine/cosine-continuous-sigma-comparison-20261119-012346.json`.
+  `logs/sanitization/flowpure/700train_50dev/FlowVelocityUNet/best/pid2104340_20261126-040535.pt`
+  (coalesced `best/` and `final/`).
+  SHA256: `3adb4ec31368a0f9c5129afc21f4cc026d37d05f7e3532b366e62e4de4ae5fa9`.
+- Controlled latency:
+  `outputs/sanitization/flowpure/700train_50dev/controlled-latency-dev-20261126.json`.
+- Development comparison & selection:
+  `outputs/sanitization/flowpure/700train_50dev/dev-full50-20261127-comparison.json`
+  and `outputs/sanitization/flowpure/700train_50dev/dev-full50-20261128-selection.json`.
+- Final 100-scene comparison:
+  `outputs/sanitization/flowpure/700train_50dev/eval-full100-20261129-comparison.json`.
 
 Preserve complete chronological scenes and the frozen official scene partition.
 Do not thin temporal sequences or silently substitute another dataset split.
@@ -186,9 +206,9 @@ and preserve the identity adapter and explicit memory-update decision.
 The completed Gaussian flow recipe uses `x0=x1+0.3*z`,
 `xt=(1-t)*x0+t*x1`, uniform time and MSE toward `x1-x0`.
 Inference processes all six cameras with `y+sigma*z` at
-`t=1-sigma/sigma_max`, ten Euler intervals to 1, final-only RGB clamping,
-camera batch four, and FP32/TF32-off purifier execution. Sigma is noise standard
-deviation, not variance or attack strength. Pair sample/camera/seed-keyed noise
+`t=1-sigma/sigma_max`, 2/5/10 Euler intervals to 1 (2 steps in the deployed
+preset), final-only RGB clamping, camera batch four, and FP32/TF32-off purifier
+execution. Sigma is noise standard deviation, not variance or attack strength. Pair sample/camera/seed-keyed noise
 across purified arms, with independent processed histories.
 
 Report local prepared-box mAP/per-class AP, mATE/mASE/mAOE, target survival and

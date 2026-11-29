@@ -160,7 +160,8 @@ def export_comparison_video(
     score_threshold: float = 0.3,
     fps: float = 2.0,
     max_frames: Optional[int] = None,
-    layout: str = 'comparison'
+    layout: str = 'comparison',
+    evaluation_manifest: Optional[SceneSplitManifest] = None
 ) -> Path:
     """
     Export synchronized ground-truth and prediction camera mosaics to MP4.
@@ -187,6 +188,9 @@ def export_comparison_video(
     layout : str
         'comparison' shows camera ground truth beside predictions; 'bev-camera'
         shows a square BEV prediction panel matching the six-camera grid height.
+    evaluation_manifest : SceneSplitManifest, optional
+        Explicit inference population supplied by a verified independent
+        experiment partition. Omission preserves the saved validation population.
 
     Returns
     -------
@@ -216,7 +220,8 @@ def export_comparison_video(
         checkpoint_path,
         device=device,
         dataroot=dataroot,
-        score_threshold=score_threshold
+        score_threshold=score_threshold,
+        evaluation_manifest=evaluation_manifest
     )
     model, dataset, data_config = inference.model, inference.dataset, inference.data_config
     manifest = dataset.manifest

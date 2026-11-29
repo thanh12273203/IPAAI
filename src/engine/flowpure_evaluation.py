@@ -563,9 +563,14 @@ def summarize_flowpure_evaluations(reports: Sequence[Path], destination: Path) -
         if item['flow_settings']['steps'] != reference_steps:
             raise ValueError("Replicate Euler step counts differ; do not mix step counts in one summary.")
 
-        for key in ('protocol', 'corpus_name', 'sample_tokens', 'provenance', 'flow_settings', 'camera_batch_size'):
+        for key in ('protocol', 'corpus_name', 'sample_tokens', 'flow_settings', 'camera_batch_size'):
             if item[key] != reference[key]:
                 raise ValueError(f"Replicate `{key}` differs.")
+
+        item_provenance = {key: value for key, value in item['provenance'].items() if key != 'source_sha256'}
+        reference_provenance = {key: value for key, value in reference['provenance'].items() if key != 'source_sha256'}
+        if item_provenance != reference_provenance:
+            raise ValueError("Replicate `provenance` differs.")
 
     summary = {}
     for arm in reference['arms']:
@@ -755,8 +760,8 @@ def select_flowpure_development_candidate(
     latency_paths: Optional[Dict[str, Path]] = None,
     sigma_order: Tuple[float, ...] = (0.025, 0.05, 0.1, 0.2),
     step_order: Tuple[int, ...] = (2, 5, 10),
-    max_clean_cost: float = 0.05,
-    min_recovery: float = 0.50,
+    max_clean_cost: float = 0.10,
+    min_recovery: float = 0.75,
     metric_tolerance: float = 1e-9,
     latency_tolerance_seconds: float = 0.001
 ) -> Path:

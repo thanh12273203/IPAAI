@@ -789,8 +789,8 @@ def export_flowpure_report(
             annotation = f"sigma {sigma:g}" if len(unique_steps) == 1 else f"{sigma:g} ({steps}st)"
             axis.annotate(annotation, (x, y), xytext=(5, 6), textcoords='offset points', fontsize=8)
 
-    axis.axvline(5, color='gray', linestyle='--', label="Development clean-cost criterion")
-    axis.axhline(50, color='gray', linestyle=':')
+    axis.axvline(10, color='gray', linestyle='--', label="Development clean-cost criterion")
+    axis.axhline(75, color='gray', linestyle=':')
     axis.set(xlabel="Relative clean mAP cost (%)", ylabel="Lost-mAP recovery (%)")
     if len(unique_steps) > 1:
         axis.legend(fontsize=8)

@@ -17,10 +17,23 @@ venv/*
 /outputs/adversarial/**/predictions/
 
 # Small, reviewed presentation data; raw experiment artifacts remain local.
-!/outputs/sanitization/flowpure/cosine/final_report/statistics.json
-!/outputs/sanitization/flowpure/cosine/final_report/summary.csv
-!/outputs/sanitization/flowpure/cosine/final_report/replicates.csv
-!/outputs/sanitization/flowpure/cosine/final_report/per_class.csv
-!/outputs/sanitization/flowpure/cosine/final_report/aggregate_metrics.csv
-!/outputs/sanitization/flowpure/cosine/final_report/frozen_detector.json
-!/outputs/sanitization/flowpure/cosine/cosine-continuous-sigma-comparison-20261119-012346.json
+!/outputs/sanitization/flowpure/700train_50dev/final_report/statistics.json
+!/outputs/sanitization/flowpure/700train_50dev/final_report/summary.csv
+!/outputs/sanitization/flowpure/700train_50dev/final_report/replicates.csv
+!/outputs/sanitization/flowpure/700train_50dev/final_report/per_class.csv
+!/outputs/sanitization/flowpure/700train_50dev/final_report/aggregate_metrics.csv
+!/outputs/sanitization/flowpure/700train_50dev/final_report/grouped_table.csv
+!/outputs/sanitization/flowpure/700train_50dev/final_report/accuracy_vs_latency.csv
+!/outputs/sanitization/flowpure/700train_50dev/final_report/frozen_detector.json
+!/outputs/sanitization/flowpure/700train_50dev/dev-full50-20261127-report/statistics.json
+!/outputs/sanitization/flowpure/700train_50dev/dev-full50-20261127-report/summary.csv
+!/outputs/sanitization/flowpure/700train_50dev/dev-full50-20261127-report/replicates.csv
+!/outputs/sanitization/flowpure/700train_50dev/dev-full50-20261127-report/per_class.csv
+!/outputs/sanitization/flowpure/700train_50dev/dev-full50-20261127-report/aggregate_metrics.csv
+!/outputs/sanitization/flowpure/700train_50dev/dev-full50-20261127-report/grouped_table.csv
+!/outputs/sanitization/flowpure/700train_50dev/dev-full50-20261127-report/accuracy_vs_latency.csv
+!/outputs/sanitization/flowpure/700train_50dev/eval-full100-20261129-comparison.json
+!/outputs/sanitization/flowpure/700train_50dev/dev-full50-20261127-comparison.json
+!/outputs/sanitization/flowpure/700train_50dev/dev-full50-20261128-selection.json
+!/outputs/sanitization/flowpure/700train_50dev/controlled-latency-dev-20261126.json
+!/outputs/bevformer_r50_700train_50dev/20261122-024307-212330/training_summary.json

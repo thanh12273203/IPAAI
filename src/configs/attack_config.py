@@ -144,7 +144,7 @@ class PGDDiagnosticConfig:
     attack: PGDConfig
     scene: str
     frame_index: int
-    artifact_dir: str = 'data/adversarial/bevformer_r50_epoch16'
+    artifact_dir: str = 'data/adversarial/bevformer_r50_700train_50dev'
 
     def __post_init__(self) -> None:
         if not isinstance(self.scene, str) or not self.scene:
@@ -210,7 +210,7 @@ class PGDCorpusConfig:
     warmup_frames: int = 0
     burst_start: int = 3
     burst_length: int = 5
-    artifact_dir: str = 'data/adversarial/bevformer_r50_epoch16'
+    artifact_dir: str = 'data/adversarial/bevformer_r50_700train_50dev'
 
     def __post_init__(self) -> None:
         if self.protocol not in ('isolated', 'continuous', 'burst'):
@@ -282,7 +282,7 @@ class PGDSweepConfig:
     variants: Dict[str, PGDConfig]
     scenes: Tuple[str, ...]
     frame_indices: Tuple[int, ...]
-    artifact_dir: str = 'data/adversarial/bevformer_r50_epoch16'
+    artifact_dir: str = 'data/adversarial/bevformer_r50_700train_50dev'
 
     def __post_init__(self) -> None:
         if not self.variants or any(not name or Path(name).name != name or name in ('.', '..') for name in self.variants):

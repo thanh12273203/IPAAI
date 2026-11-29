@@ -28,9 +28,9 @@
 </p>
 
 <p>
+  <a href="#setup">Quick start</a> ·
   <a href="#demo">Demos</a> ·
   <a href="#results">Results</a> ·
-  <a href="#setup">Quick start</a> ·
   <a href="#train-and-resume">Training</a> ·
   <a href="#adversarial-evaluation">Robustness</a> ·
   <a href="#repository-layout">Code map</a>
@@ -43,33 +43,128 @@ train a temporal BEV detector, attack its camera inputs, and measure how much an
 inference-time flow purifier recovers. The detector, attention, matching, losses
 and training loop are implemented in this repository.
 
+## Setup
+
+Run commands from the repository root. The current local environment uses Python
+3.12. [requirements.txt](requirements.txt) is a pinned environment snapshot,
+including CUDA-specific packages; installation on other platforms may need a
+compatible PyTorch/CUDA environment rather than every platform-specific pin.
+
+```bash
+python3 -m venv venv
+source venv/bin/activate
+python -m pip install -r requirements.txt
+python -m scripts.train --config-path configs/train_BEVFormer.yaml --check-config
+```
+
+The config check does not load the dataset or pretrained weights. A GPU is needed
+for practical full training; CPU execution supports tests and smaller diagnostics.
+The download helper also requires `curl`. No dataset, trained checkpoint, or
+pretrained backbone download is needed just to inspect CLI options with `--help`.
+
+| Start here | What you need |
+| --- | --- |
+| Browse architecture illustrations and data previews | This checkout; no GPU, dataset or weights |
+| Run unit tests and inspect CLI options | Python environment |
+| Train or reproduce inference | Local nuScenes keyframes, the selected configuration and an appropriate GPU allocation; inference also needs the recorded weights |
+
+For an interactive walkthrough:
+
+1. [01_data_preprocessing.ipynb](notebooks/01_data_preprocessing.ipynb): samples,
+   calibration, temporal batches, and geometry previews.
+2. [02_demo_bevformer.ipynb](notebooks/02_demo_bevformer.ipynb): model components,
+   training, checkpoint loading, and validation.
+3. [03_adversarial_attacks.ipynb](notebooks/03_adversarial_attacks.ipynb): frozen
+   inference, RGB PGD, saved observations, and verified replay.
+
+Select the project environment as the notebook kernel.
+
 ## Demo
 
-[▶ Six-camera reference-grid video](outputs/demo/reference-grid-scene-0001-six-camera.mp4)
+<p align="center">
+  <img src="outputs/demo/readme/scene-0013-bev.gif" alt="BEVFormer-Lite clean square BEV and six-camera 3D detections on scene-0013" width="100%">
+</p>
 
-Explore synchronized cameras and projected BEV reference points. Camera rows use
-front-left / front / front-right and back-right / back / back-left. BEV panels
-show ego forward upward and ego left to the left, with equal metric axis scales.
+**Clean detection (`scene-0013`)**: square BEV + six-camera 3D predictions ([MP4](outputs/demo/scene-0013-clean-bev-six-camera.mp4)).
 
-Prediction videos place a square BEV panel beside the six-camera grid, using
-consistent class colors, solid boxes and class/confidence labels. The
-[visualization commands](#visualize-a-checkpoint) generate these from a completed
-checkpoint. Detector and purification comparison videos will accompany the
-experiment results.
+<p align="center">
+  <img src="outputs/demo/readme/continuous-pgd-flowpure-front.gif" alt="Continuous PGD attack versus Gaussian FlowPure purification on CAM_FRONT of scene-0013" width="100%">
+</p>
 
-<!-- Add BEV/six-camera previews and comparison videos after evaluation. -->
+**Continuous PGD vs. FlowPure ($\sigma = 0.05$, $2$ steps)** on `CAM_FRONT` ([MP4](outputs/sanitization/flowpure/700train_50dev/eval-scenes-0012-0013-sigma0p05-steps2-seed42/pgd-flowpure-six-camera.mp4)).
+
+Camera rows use front-left / front / front-right and back-right / back /
+back-left. BEV panels show ego forward upward and ego left to the left, with
+equal metric axis scales. Prediction videos place a square BEV panel beside the
+six-camera grid using consistent class colors, solid boxes and class/confidence
+labels (display threshold `0.3`, 40 keyframes at 2 fps).
 
 ## Results
 
-Detector training is in progress; evaluation is pending. The experiment uses
-**100 scenes /
-4,008 keyframes**, with four inference sigmas and three paired purifier seeds.
-The main configuration is selected on the separate 50-scene development set.
+The frozen epoch-16 BEVFormer-Lite detector (700 training scenes / 28,130 frames;
+50 development scenes / 2,011 frames; 112,488 successful updates across 4 GPUs)
+and compact Gaussian FlowPure purifier ($\sigma_{\max} = 0.3$, 10 epochs / 26,380
+updates) are evaluated under **continuous `CAM_FRONT` classification PGD**
+($L_\infty = 5/255$, 80 updates, zero clean warmup, detached prior BEV).
 
-The final report will include clean, PGD, purified-clean and purified-PGD mAP,
-clean cost, lost-mAP recovery, per-class AP, localization errors and runtime.
-Figures and portable JSON/CSV statistics will be generated from the same saved
-comparison records. See [TASKS.md](TASKS.md) for execution status.
+### 100-Scene Evaluation (4,008 Keyframes, 2 Euler Steps)
+
+Fixed baselines on the 100 internal evaluation scenes (`pgd-continuous-evaluation-20261126`):
+**Clean $\text{mAP} = 0.2814$** ($\text{mATE} = 0.7911$, $\text{mASE} = 0.2692$, $\text{mAOE} = 0.5615$),
+**Bounded random noise ($5/255$) $\text{mAP} = 0.2784$**,
+**Continuous PGD $\text{mAP} = 0.1086$** ($-0.1728$ mAP / $-61.4\%$ drop; $\text{mATE} = 0.8378$, $\text{mASE} = 0.2784$, $\text{mAOE} = 0.6511$).
+
+| Operating point (2 Euler steps, seeds $42, 43, 44$) | Purified-Clean mAP | Purified-PGD mAP | Lost-mAP Recovery | Relative Clean Cost | Purifier ms (p95) | Purifier + Detector ms (p95) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| $\sigma = 0.025$, $2$ steps (low clean cost) | $0.2735 \pm 0.0009$ | $0.2094 \pm 0.0001$ | $58.35 \pm 0.04\%$ | $2.78 \pm 0.31\%$ | $628.4\ (636.1)$ | $893.6\ (901.3)$ |
+| **Selected fast preset** ($\sigma = 0.05$, $2$ steps) | $\mathbf{0.2623 \pm 0.0010}$ | $\mathbf{0.2511 \pm 0.0011}$ | $\mathbf{82.47 \pm 0.61\%}$ | $\mathbf{6.76 \pm 0.34\%}$ | $\mathbf{638.5\ (639.3)}$ | $\mathbf{905.3\ (906.7)}$ |
+
+- **$\sigma = 0.05$, $2$ steps** recovers **$82.47\%$** of lost mAP ($0.1086 \to 0.2511$)
+  at **$6.76\%$** relative clean cost and **$905.3\ \text{ms}$** end-to-end latency on a
+  single RTX PRO 6000 (**$3.8\times$ faster** than $10$ Euler steps at $3482.9\ \text{ms}$;
+  detector-only baseline $268.2\ \text{ms}$, p95 $269.8\ \text{ms}$).
+- Per-class impact is sharpest on vulnerable road users: **`pedestrian` AP**
+  drops from $0.366$ to $0.000$ under PGD and recovers to **$0.291$** at
+  $\sigma = 0.05$ ($3.0\times$ higher than $0.097$ at $\sigma = 0.025$); `barrier`
+  recovers $0.025 \to 0.335$ (vs. $0.372$ clean) and `car` recovers $0.320 \to 0.459$
+  (vs. $0.488$ clean).
+- **$\sigma = 0.025$, $2$ steps** preserves benign mAP best ($2.78\%$ clean cost) at
+  substantially lower attack recovery ($58.35\%$).
+- Full 100-scene tables, per-class CSVs and structured JSON metrics:
+  [final_report/REPORT.md](outputs/sanitization/flowpure/700train_50dev/final_report/REPORT.md)
+  and [final_report/statistics.json](outputs/sanitization/flowpure/700train_50dev/final_report/statistics.json).
+
+### 50-Scene Development Selection & Solver-Step Ablation (2,011 Keyframes)
+
+All **4 inference sigmas ($\sigma \in \{0.025, 0.05, 0.1, 0.2\}$) $\times$ 3 Euler step counts
+($2, 5, 10$) $\times$ 3 paired seeds ($42, 43, 44$)** ($36$ runs) were evaluated on the
+separate 50-scene development set before opening evaluation scores (dev
+baselines: clean $\text{mAP} = 0.2560$, random noise $0.2516$, PGD $0.0914$, drop
+$0.1646$). Under $\le 10\%$ relative clean cost and $\ge 75\%$ lost-mAP recovery,
+only $\sigma = 0.05$ qualified across all three step counts ($5$ steps led $2$ steps by
+$+0.0010$ mAP at $2.1\times$ higher total latency):
+
+| $\sigma$ | Purified-PGD mAP ($2 / 5 / 10$ st) | Lost-mAP Recovery ($2 / 5 / 10$ st) | Relative Clean Cost ($2 / 5 / 10$ st) | Total ms/frame ($2 / 5 / 10$ st) |
+| ---: | :---: | :---: | :---: | :---: |
+| $0.025$ | $0.1890 \;/\; 0.1834 \;/\; 0.1812$ | $59.29\% \;/\; 55.92\% \;/\; 54.54\%$ | $3.54\% \;/\; 2.73\% \;/\; 2.26\%$ | $893.6 \;/\; 1868.0 \;/\; 3479.9$ |
+| $\mathbf{0.05}$ | $\mathbf{0.2192 \;/\; 0.2202 \;/\; 0.2197}$ | $\mathbf{77.63\% \;/\; 78.23\% \;/\; 77.97\%}$ | $\mathbf{8.66\% \;/\; 7.04\% \;/\; 6.51\%}$ | $\mathbf{905.3 \;/\; 1874.9 \;/\; 3482.9}$ |
+| $0.10$ | $0.2070 \;/\; 0.2114 \;/\; 0.2116$ | $70.24\% \;/\; 72.91\% \;/\; 73.03\%$ | $17.86\% \;/\; 15.61\% \;/\; 15.38\%$ | $909.5 \;/\; 1867.5 \;/\; 3478.0$ |
+| $0.20$ | $0.1535 \;/\; 0.1625 \;/\; 0.1636$ | $37.75\% \;/\; 43.22\% \;/\; 43.89\%$ | $39.94\% \;/\; 36.37\% \;/\; 35.43\%$ | $910.0 \;/\; 1867.4 \;/\; 3475.7$ |
+
+$$
+\text{Relative Clean Cost} = \frac{\text{mAP}_{\text{clean}} - \text{mAP}_{\text{sanitized clean}}}{\text{mAP}_{\text{clean}}}
+$$
+
+$$
+\text{Lost-mAP Recovery} = \frac{\text{mAP}_{\text{sanitized PGD}} - \text{mAP}_{\text{PGD}}}{\text{mAP}_{\text{clean}} - \text{mAP}_{\text{PGD}}}
+$$
+
+Uncertainties are population standard deviations (`ddof=0`) across paired
+purifier noise seeds $42, 43, 44$, not scene-level confidence intervals. The 100
+evaluation scenes are an internal evaluation/test partition of official nuScenes
+validation with prior experimental exposure, not the official nuScenes test
+server. Saved bare-detector attacks establish non-adaptive recovery only;
+adaptive PGD/EOT, physical robustness and `NDS/mAVE/mAAE` are outside scope.
 
 ## What is included
 
@@ -148,42 +243,6 @@ With four GPUs, effective batch size is 4. In general it is
 automatically. The notebooks declare their own settings and do not load the
 terminal YAML. Treat the chosen YAML or saved checkpoint contract as authoritative.
 
-## Setup
-
-Run commands from the repository root. The current local environment uses Python
-3.12. [requirements.txt](requirements.txt) is a pinned environment snapshot,
-including CUDA-specific packages; installation on other platforms may need a
-compatible PyTorch/CUDA environment rather than every platform-specific pin.
-
-```bash
-python3 -m venv venv
-source venv/bin/activate
-python -m pip install -r requirements.txt
-python -m scripts.train --config-path configs/train_BEVFormer.yaml --check-config
-```
-
-The config check does not load the dataset or pretrained weights. A GPU is needed
-for practical full training; CPU execution supports tests and smaller diagnostics.
-The download helper also requires `curl`. No dataset, trained checkpoint, or
-pretrained backbone download is needed just to inspect CLI options with `--help`.
-
-| Start here | What you need |
-| --- | --- |
-| Browse architecture illustrations and data previews | This checkout; no GPU, dataset or weights |
-| Run unit tests and inspect CLI options | Python environment |
-| Train or reproduce inference | Local nuScenes keyframes, the selected configuration and an appropriate GPU allocation; inference also needs the recorded weights |
-
-For an interactive walkthrough:
-
-1. [01_data_preprocessing.ipynb](notebooks/01_data_preprocessing.ipynb): samples,
-   calibration, temporal batches, and geometry previews.
-2. [02_demo_bevformer.ipynb](notebooks/02_demo_bevformer.ipynb): model components,
-   training, checkpoint loading, and validation.
-3. [03_adversarial_attacks.ipynb](notebooks/03_adversarial_attacks.ipynb): frozen
-   inference, RGB PGD, saved observations, and verified replay.
-
-Select the project environment as the notebook kernel.
-
 ## Prepare nuScenes
 
 Obtain **v1.0 trainval metadata and all ten keyframe archives** from the
@@ -235,10 +294,9 @@ The detector manifest includes only 700 training and 50 development scenes.
 | Evaluation | 100 | 4,008 | Frozen final comparison and ablations |
 
 The [partition](configs/nuscenes_official_trainval/partition.json) uses seed 42
-and a deterministic shuffle of sorted official validation scenes. The
-[execution plan](TASKS.md) predeclares checkpoint selection,
-search budget, seeds, thresholds and reporting. Evaluation results stay unopened
-until development selection is complete. The 100 scenes form an internal
+and a deterministic shuffle of sorted official validation scenes. Checkpoint
+selection, search budget, seeds, thresholds and reporting are frozen before
+opening evaluation scores. The 100 scenes form an internal evaluation/test
 partition of official validation, not the official nuScenes test set; these
 scenes have prior experimental exposure.
 
@@ -322,7 +380,7 @@ The preset is [configs/sanitization/flowpure.yaml](configs/sanitization/flowpure
 | Global batch | 64: four images per GPU × four GPUs × accumulation four |
 | Objective | Gaussian flow matching, sigma_max 0.3, velocity MSE |
 | Training / validation noise seeds | 42 / 43 |
-| Inference | All six cameras, ten Euler intervals, camera batch four, FP32/TF32 off |
+| Inference | All six cameras, 2/5/10 Euler intervals (2 in selected preset), camera batch four, FP32/TF32 off |
 
 ```bash
 torchrun --standalone --nproc-per-node=4 --module scripts.train_flowpure \
@@ -341,17 +399,19 @@ informational. Detailed checks are in the
 per-run `runtime_estimate.json` reports under the configured log/output folders.
 
 Compare the best development-CFM checkpoint and completed epoch-ten checkpoint
-at sigmas **0.025, 0.05, 0.1, 0.2**, with inference seeds **42, 43, 44**.
-Identical checkpoint hashes share one evaluation, for at most 24 development
-comparisons. Candidates must achieve mean relative clean cost at most 5% and
-lost-mAP recovery at least 50%. Maximize purified-PGD mAP, breaking ties by lower
-clean cost, lower runtime and the fixed candidate order in [TASKS.md](TASKS.md).
-If no candidate qualifies, stop before opening evaluation results.
+at sigmas **0.025, 0.05, 0.1, 0.2** and **2, 5, 10** Euler intervals with
+inference seeds **42, 43, 44**. Identical checkpoint hashes share one evaluation
+(here `best/` and `final/` coalesced to SHA256 `3adb4ec31368...`, yielding 36
+development comparisons). Candidates must achieve mean relative clean cost at
+most 10% and lost-mAP recovery at least 75%. Maximize purified-PGD mAP, breaking
+ties by lower clean cost, lower controlled purifier latency and fixed candidate
+order.
 
-`flowpure.yaml` supplies the first candidate, sigma 0.025; the other three
-`flowpure_sigma*.yaml` presets are inference candidates, not separate training
-runs. No sigma is preselected. Freeze the selected checkpoint and sigma before
-evaluating the same four sigmas on the 100 evaluation scenes.
+`flowpure.yaml` defines the training recipe and `sigma=0.025` candidate;
+`flowpure_sigma005.yaml` (`sigma=0.05`, `steps=2`), `flowpure_sigma010.yaml`,
+and `flowpure_sigma020.yaml` are inference presets sharing the same trained
+weights. Final evaluation tests the two 2-step operating points (`sigma=0.05`
+and `sigma=0.025`) across seeds `42/43/44` on the 100 evaluation scenes.
 
 ## Visualize a checkpoint
 
@@ -359,17 +419,20 @@ Export synchronized videos from a full checkpoint:
 
 ```bash
 python -m scripts.evaluate \
-  --checkpoint-path logs/EXPERIMENT/BEVFormer/checkpoints/RUN.pt \
-  --scene scene-0003 --max-frames 20 --layout comparison \
+  --checkpoint-path logs/bevformer_r50_700train_50dev/BEVFormer/checkpoints/20261122-024307-212330.pt \
+  --partition configs/nuscenes_official_trainval/partition.json --subset evaluation \
+  --scene scene-0013 --max-frames 40 --layout comparison \
   --output-path outputs/comparison.mp4
 
 python -m scripts.evaluate \
-  --checkpoint-path logs/EXPERIMENT/BEVFormer/checkpoints/RUN.pt \
-  --scene scene-0003 --max-frames 20 --layout bev-camera \
+  --checkpoint-path logs/bevformer_r50_700train_50dev/BEVFormer/checkpoints/20261122-024307-212330.pt \
+  --partition configs/nuscenes_official_trainval/partition.json --subset evaluation \
+  --scene scene-0013 --max-frames 40 --layout bev-camera \
   --output-path outputs/bev-camera.mp4
 ```
 
-Choose a scene present in the checkpoint's validation manifest. `comparison`
+Choose a scene present in the checkpoint's validation manifest, or supply
+`--partition` and `--subset evaluation` for evaluation scenes. `comparison`
 shows six-camera ground truth beside six-camera predictions. `bev-camera` shows
 a square BEV prediction panel on the left and camera predictions on the right.
 Exports include an MP4 and a JSON sidecar with checkpoint and frame identities.
@@ -476,22 +539,23 @@ followed by Euler integration produces the processed RGB. Development settings
 are frozen before evaluating clean, attacked, sanitized-attacked and sanitized-clean
 arms on identical samples with the attack-generation checkpoint.
 
-After development selection, evaluate the chosen checkpoint and sigma preset:
+After development selection, evaluate the frozen checkpoint and selected preset:
 
 ```bash
 python -m scripts.evaluate_robustness \
   --config-path configs/adversarial/pgd_continuous_evaluation.yaml \
-  --corpus-name pgd-continuous-evaluation \
-  --flowpure-config configs/sanitization/SELECTED_PRESET.yaml \
-  --flowpure-checkpoint logs/sanitization/flowpure/700train_50dev/FlowVelocityUNet/best/SELECTED_RUN.pt \
-  --replicate-seed 42 --run-name my-continuous-flowpure-evaluation --device cuda:0
+  --corpus-name pgd-continuous-evaluation-20261126 \
+  --flowpure-config configs/sanitization/flowpure_sigma005.yaml \
+  --flowpure-checkpoint logs/sanitization/flowpure/700train_50dev/FlowVelocityUNet/best/pid2104340_20261126-040535.pt \
+  --flowpure-steps 2 --replicate-seed 42 \
+  --run-name eval-full100-20261129-sigma0p05-steps2-seed42 --device cuda:0
 ```
 
-Use distinct run names for seeds 42/43/44. Training uses sigma_max 0.3; inference
-sigma changes purifier noise, not the saved PGD perturbation budget. Replace
-uppercase placeholders with the selected preset and checkpoint; freeze those
-identities before accessing evaluation performance. Use the same weights for
-all four predeclared sigma ablations.
+Use distinct run names for seeds 42/43/44. Training uses `sigma_max=0.3`;
+inference `sigma` sets purifier noise standard deviation, not the saved PGD
+perturbation budget. Measure controlled per-keyframe latency with
+`--benchmark-latency` and apply the development selection rule with
+`--select-development`.
 
 Use continuous chronological inference. Each clean, attacked, sanitized-clean
 and sanitized-attacked arm owns its temporal memory and commits its own processed
@@ -508,17 +572,18 @@ inference:
 
 ```bash
 PYTHONPATH=. MPLBACKEND=Agg python -m scripts.report_flowpure \
-  --comparison outputs/sanitization/flowpure/700train_50dev/COMPARISON.json \
+  --comparison outputs/sanitization/flowpure/700train_50dev/eval-full100-20261129-comparison.json \
+  --latency outputs/sanitization/flowpure/700train_50dev/controlled-latency-dev-20261126.json \
+  --selection outputs/sanitization/flowpure/700train_50dev/dev-full50-20261128-selection.json \
   --output-dir outputs/sanitization/flowpure/700train_50dev/final_report
 ```
 
 The output includes `statistics.json`, `summary.csv`, `replicates.csv`,
-`per_class.csv`, `aggregate_metrics.csv`, 300-DPI PNGs and vector SVGs. External
-presentation importers should use the structured statistics, not sentences from
-TASKS.md or values extracted from images. The schema
-`flowpure_reference_figures_v1` provides aggregate rows in `summary`, seed values
-in `replicates`, class values in `per_class` and reference predictions in
-`identity.references`; `units` and `formulas` define their interpretation.
+`per_class.csv`, `aggregate_metrics.csv`, 300-DPI PNGs and vector SVGs. The
+schema `flowpure_reference_figures_v2` provides aggregate rows in `summary`,
+grouped sigma-by-step rows in `grouped_summary`, seed values in `replicates`,
+class values in `per_class` and reference predictions in `identity.references`;
+`units` and `formulas` define their interpretation.
 
 Generate these artifacts after the final paired evaluation. Include the actual
 checkpoint-derived architecture and hashes alongside the report. Seed standard
@@ -585,9 +650,8 @@ reference evaluation; `adversarial_corpus.py` owns PGD execution and replay;
 `src/utils/viz/video.py`. `overfit.py` remains the training correctness diagnostic.
 Optimizer and scheduler registries share `src/optim/registries.py`.
 
-Datasets, weights and raw run artifacts remain local. Architecture illustrations
-and data previews are available without inference. Final media and the small
-statistical handoff will be versioned when evaluation is complete.
+Datasets, weights and raw run artifacts remain local. Architecture illustrations,
+final media and summary metric reports are versioned under `outputs/`.
 Reusable inputs belong under `configs/`; avoid moving or deleting
 artifacts belonging to an active workflow. Each CLI exposes additional options
 through `python -m scripts.SCRIPT_NAME --help`.

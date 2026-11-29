@@ -7,6 +7,7 @@ import torch
 
 from src.configs import BEVFormerExperiment
 from src.engine import export_adversarial_prediction_videos, export_comparison_video
+from src.utils.data import experiment_scene_manifest, load_experiment_partition
 
 
 def parse_args() -> argparse.Namespace:
@@ -21,6 +22,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument('--config-path', '--config', type=Path, default=Path('configs/train_BEVFormer.yaml'), help="YAML used to locate checkpoints and output directory")
     parser.add_argument('--checkpoint-path', '--checkpoint', type=Path, help="Full trainer checkpoint; defaults to the most recently saved checkpoint")
     parser.add_argument('--dataroot', type=Path, help="Override the saved dataset root")
+    parser.add_argument('--partition', type=Path, help="Optional experiment partition JSON for evaluation-split scenes")
+    parser.add_argument('--subset', choices=('development', 'evaluation'), default='evaluation', help="Partition subset when --partition is supplied")
     parser.add_argument('--scene', help="Validation scene name or token; defaults to the first by name")
 
     # Video and processing arguments
@@ -38,6 +41,8 @@ def main(
     config_path: Path,
     checkpoint_path: Optional[Path] = None,
     dataroot: Optional[Path] = None,
+    partition: Optional[Path] = None,
+    subset: str = 'evaluation',
     scene: Optional[str] = None,
     output_path: Optional[Path] = None,
     score_threshold: float = 0.3,
@@ -88,6 +93,9 @@ def main(
         stamp = datetime.now().strftime('%Y%m%d-%H%M%S-%f')
         output_path = Path(experiment.output_dir) / checkpoint_path.stem / f'{layout}-{stamp}.mp4'
 
+    evaluation_manifest = (
+        None if partition is None else experiment_scene_manifest(load_experiment_partition(partition), subset)
+    )
     result = export_comparison_video(
         checkpoint_path,
         output_path,
@@ -97,7 +105,8 @@ def main(
         score_threshold=score_threshold,
         fps=fps,
         max_frames=max_frames,
-        layout=layout
+        layout=layout,
+        evaluation_manifest=evaluation_manifest
     )
     print(f"Video saved to {result}\nOpen the MP4 in a video player to compare both panels.")
 
@@ -114,6 +123,8 @@ if __name__ == '__main__':
         config_path=args.config_path,
         checkpoint_path=args.checkpoint_path,
         dataroot=args.dataroot,
+        partition=args.partition,
+        subset=args.subset,
         scene=args.scene,
         output_path=args.output_path,
         score_threshold=args.score_threshold,

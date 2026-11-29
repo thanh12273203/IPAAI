@@ -1,5 +1,5 @@
-# Development candidate; no inference sigma is selected before development scoring.
-# Training ignores inference sigma; train once using flowpure.yaml.
+# Fast qualifying FlowPure inference preset (sigma 0.05, 2 Euler steps; <=10% clean cost, >=75% recovery on 50-dev).
+# Training ignores inference sigma and step count; train once using flowpure.yaml.
 experiment:
   device: cuda
   cpu_threads: 2
@@ -24,7 +24,7 @@ model:
 flow:
   sigma_max: 0.3
   sigma: 0.05
-  steps: 10
+  steps: 2
 train:
   batch_size: 4
   num_epochs: 10
