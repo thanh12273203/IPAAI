@@ -20,8 +20,14 @@ from .evaluator import (
     export_comparison_video,
     load_bevformer_inference
 )
-from .flowpure_evaluation import evaluate_flowpure, summarize_flowpure_evaluations
-from .flowpure_runtime import profile_flowpure
+from .flowpure_evaluation import (
+    build_flowpure_comparison,
+    evaluate_flowpure,
+    flowpure_run_name,
+    select_flowpure_development_candidate,
+    summarize_flowpure_evaluations
+)
+from .flowpure_runtime import measure_flowpure_latency, profile_flowpure
 from .flowpure_trainer import FlowPureTrainer
 from .observation_processing import (
     FlowPureObservationProcessor,

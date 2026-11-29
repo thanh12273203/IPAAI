@@ -1,14 +1,26 @@
 import copy
 import math
+import platform
 import statistics
 import time
-from typing import Dict
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Dict, Optional, Sequence
+
+import numpy as np
 
 import torch
 import torch.distributed as dist
+from torch import Tensor
 
+from .adversarial_corpus import _candidate, _setup, _write_json
+from .flowpure_evaluation import _load_purifier
 from .flowpure_trainer import FlowPureTrainer
+from .observation_processing import FlowPureObservationProcessor, _process_observation
+from .temporal import TemporalBEVState
+from ..configs import FlowPureExperiment, GaussianFlowConfig, PGDCorpusConfig
 from ..models import GaussianFlowPure
+from ..utils.data import artifact_sha256, bevformer_collate_fn, move_batch_to_device
 
 
 def _synchronize(trainer: FlowPureTrainer) -> None:
@@ -265,4 +277,305 @@ def profile_flowpure(
 
         trainer.train_loader.generator.set_state(original['train_generator'])
         trainer.val_loader.generator.set_state(original['val_generator'])
+
+
+def _sync_device(device: torch.device) -> None:
+    if device.type == 'cuda':
+        torch.cuda.synchronize(device)
+
+
+def _latency_summary(samples_seconds: Sequence[float]) -> Dict:
+    values = [float(item) for item in samples_seconds]
+    mean_seconds = statistics.mean(values)
+    p95_seconds = float(np.percentile(np.asarray(values, dtype=np.float64), 95))
+    return {
+        'count': len(values),
+        'mean_seconds': mean_seconds,
+        'p95_seconds': p95_seconds,
+        'mean_ms': mean_seconds * 1000.0,
+        'p95_ms': p95_seconds * 1000.0,
+        'min_seconds': min(values),
+        'max_seconds': max(values),
+        'samples_seconds': values
+    }
+
+
+def _benchmark_preloaded_batches(
+    detector: torch.nn.Module,
+    transform: object,
+    purifier_builder: object,
+    batches: Sequence[Dict],
+    device: torch.device,
+    sigmas: Sequence[float],
+    step_counts: Sequence[int],
+    camera_batch_size: int,
+    warmup_frames: int,
+    seed: int
+) -> Dict:
+    measured_batches = list(batches)
+    if len(measured_batches) <= warmup_frames:
+        raise ValueError("Controlled latency benchmark requires more frames than `warmup_frames`.")
+
+    detector_samples = []
+    detector_state = TemporalBEVState()
+    if device.type == 'cuda':
+        torch.cuda.reset_peak_memory_stats(device)
+
+    with torch.no_grad(), torch.autocast(device_type=device.type, enabled=False):
+        for index, batch in enumerate(measured_batches):
+            _sync_device(device)
+            started = time.perf_counter()
+            moved = move_batch_to_device(batch, device)
+            rgb = moved['images'][:, -1]
+            candidate = _candidate(detector, detector_state, moved, rgb, transform)
+            detector.detection_head.decode(candidate.output)
+            detector_state.commit(candidate)
+            _sync_device(device)
+            elapsed = time.perf_counter() - started
+            if index >= warmup_frames:
+                detector_samples.append(elapsed)
+
+    detector_peak_gib = torch.cuda.max_memory_allocated(device) / 2 ** 30 if device.type == 'cuda' else None
+    rows = []
+    for sigma in sigmas:
+        for steps in step_counts:
+            purifier = purifier_builder(float(sigma), int(steps))
+            processor = FlowPureObservationProcessor(purifier, seed, camera_batch_size)
+            purifier_only = []
+            combined = []
+            state = TemporalBEVState()
+            if device.type == 'cuda':
+                torch.cuda.reset_peak_memory_stats(device)
+
+            with torch.no_grad(), torch.autocast(device_type=device.type, enabled=False):
+                for index, batch in enumerate(measured_batches):
+                    _sync_device(device)
+                    started = time.perf_counter()
+                    moved = move_batch_to_device(batch, device)
+                    rgb = moved['images'][:, -1]
+                    processed = _process_observation(processor, rgb, moved)
+                    _sync_device(device)
+                    purifier_elapsed = time.perf_counter() - started
+                    candidate = _candidate(detector, state, moved, processed.images, transform)
+                    detector.detection_head.decode(candidate.output)
+                    state.commit(candidate)
+                    _sync_device(device)
+                    total_elapsed = time.perf_counter() - started
+                    if index >= warmup_frames:
+                        purifier_only.append(purifier_elapsed)
+                        combined.append(total_elapsed)
+
+            rows.append({
+                'sigma': float(sigma),
+                'steps': int(steps),
+                'purifier_only': _latency_summary(purifier_only),
+                'purifier_plus_detector': _latency_summary(combined),
+                'peak_allocated_gib': torch.cuda.max_memory_allocated(device) / 2 ** 30 if device.type == 'cuda' else None,
+                'peak_reserved_gib': torch.cuda.max_memory_reserved(device) / 2 ** 30 if device.type == 'cuda' else None
+            })
+
+    return {
+        'detector_only': _latency_summary(detector_samples),
+        'detector_peak_allocated_gib': detector_peak_gib,
+        'candidates': rows
+    }
+
+
+@torch.no_grad()
+def measure_flowpure_latency(
+    config: PGDCorpusConfig,
+    experiment: FlowPureExperiment,
+    checkpoint: Path,
+    destination: Path,
+    *,
+    sigmas: Sequence[float] = (0.025, 0.05, 0.1, 0.2),
+    step_counts: Sequence[int] = (2, 5, 10),
+    warmup_frames: int = 5,
+    measured_frames: int = 30,
+    seed: int = 42,
+    scene_names: Optional[Sequence[str]] = None
+) -> Path:
+    """
+    Measure controlled per-keyframe purifier and purifier-plus-detector latency.
+
+    Parameters
+    ----------
+    config : PGDCorpusConfig
+        Frozen detector source, scene partition and device settings.
+    experiment : FlowPureExperiment
+        Frozen purifier architecture, `sigma_max` and camera batch size.
+    checkpoint : Path
+        FlowPure weights with sibling run metadata.
+    destination : Path
+        New JSON destination; existing files are never overwritten.
+    sigmas : Sequence[float]
+        Inference Gaussian standard deviations to benchmark.
+    step_counts : Sequence[int]
+        Euler interval counts to benchmark, e.g. `(2, 5, 10)`.
+    warmup_frames : int
+        Untimed chronological keyframes preceding measurement.
+    measured_frames : int
+        Timed chronological keyframes after warmup.
+    seed : int
+        Paired sample/camera noise seed used during purification.
+    scene_names : Sequence[str], optional
+        Complete scenes from the configured subset to preload in chronological
+        order. Omission uses scenes in partition order until enough frames exist.
+
+    Returns
+    -------
+    Path
+        Controlled latency JSON with mean and p95 timings, hardware and scope.
+
+    Notes
+    -----
+    Resized RGB tensors and calibration are preloaded to CPU memory before
+    timing so disk I/O and JPEG decoding stay outside inference latency.
+    Timed spans include CPU-to-device transfer, paired noise generation,
+    purifier Euler steps, detector normalization, chronological BEV forward,
+    box decoding, state commitment and CUDA synchronization. Metric
+    accumulation and video encoding are excluded.
+    """
+    checkpoint = Path(checkpoint)
+    destination = Path(destination)
+    if destination.exists():
+        raise FileExistsError(f"Latency report already exists: {destination}")
+    if type(warmup_frames) is not int or warmup_frames < 1:
+        raise ValueError("`warmup_frames` must be a positive integer.")
+    if type(measured_frames) is not int or measured_frames < 1:
+        raise ValueError("`measured_frames` must be a positive integer.")
+    if not sigmas or not step_counts:
+        raise ValueError("Provide at least one sigma and one step count.")
+
+    validated_sigmas = []
+    for sigma in sigmas:
+        GaussianFlowConfig(sigma_max=experiment.flow.sigma_max, sigma=float(sigma), steps=1)
+        validated_sigmas.append(float(sigma))
+
+    validated_steps = []
+    for steps in step_counts:
+        GaussianFlowConfig(sigma_max=experiment.flow.sigma_max, sigma=0.0, steps=int(steps))
+        validated_steps.append(int(steps))
+
+    if experiment.allow_tf32:
+        raise ValueError("Controlled FlowPure latency benchmarking requires strict FP32 with TF32 disabled.")
+
+    source, partition, inference, transform = _setup(config)
+    device = torch.device(config.evaluation.device)
+    if tuple(inference.data_config.image_size) != tuple(experiment.data.image_size):
+        raise ValueError("Detector and purifier image sizes differ.")
+
+    subset_scenes = partition[f'{config.evaluation.subset}_scenes']
+    if scene_names is None:
+        selected_scene_tokens = [scene['token'] for scene in subset_scenes]
+        selected_names = [scene['name'] for scene in subset_scenes]
+    else:
+        known = {scene['name']: scene['token'] for scene in subset_scenes}
+        requested = list(scene_names)
+        if not requested or len(set(requested)) != len(requested) or any(name not in known for name in requested):
+            raise ValueError("Selected scenes must be unique names from the configured subset.")
+
+        selected_scene_tokens = [known[name] for name in requested]
+        selected_names = requested
+
+    total_needed = warmup_frames + measured_frames
+    selected_set = set(selected_scene_tokens)
+    indices = [
+        idx for idx, token in enumerate(inference.dataset.sample_tokens)
+        if inference.dataset.samples[token]['scene_token'] in selected_set
+    ]
+    if len(indices) < total_needed:
+        raise ValueError("Selected scenes do not contain enough keyframes for warmup plus measurement.")
+
+    chosen_indices = indices[:total_needed]
+    preloaded_batches = [
+        bevformer_collate_fn([inference.dataset[idx]], inference.data_config)
+        for idx in chosen_indices
+    ]
+    base_purifier = _load_purifier(experiment, checkpoint, device, config.evaluation.manifest_path)
+    velocity_model = base_purifier.velocity_model.eval().requires_grad_(False)
+    inference.model.eval().requires_grad_(False)
+
+    previous_matmul_tf32 = torch.backends.cuda.matmul.allow_tf32
+    previous_cudnn_tf32 = torch.backends.cudnn.allow_tf32
+    torch.backends.cuda.matmul.allow_tf32 = False
+    torch.backends.cudnn.allow_tf32 = False
+    started_wall = time.perf_counter()
+    try:
+        measured = _benchmark_preloaded_batches(
+            detector=inference.model,
+            transform=transform,
+            purifier_builder=lambda sigma, steps: GaussianFlowPure(
+                velocity_model,
+                sigma_max=experiment.flow.sigma_max,
+                sigma=sigma,
+                steps=steps
+            ).to(device).eval().requires_grad_(False),
+            batches=preloaded_batches,
+            device=device,
+            sigmas=validated_sigmas,
+            step_counts=validated_steps,
+            camera_batch_size=experiment.evaluation.camera_batch_size,
+            warmup_frames=warmup_frames,
+            seed=seed
+        )
+    finally:
+        torch.backends.cuda.matmul.allow_tf32 = previous_matmul_tf32
+        torch.backends.cudnn.allow_tf32 = previous_cudnn_tf32
+
+    wall_seconds = time.perf_counter() - started_wall
+    used_tokens = [batch['sample_tokens'][0] for batch in preloaded_batches]
+    used_scenes = sorted({batch['scene_tokens'][0] for batch in preloaded_batches})
+    report = {
+        'schema': 'flowpure_controlled_latency_v1',
+        'status': 'complete',
+        'measured_utc': datetime.now(timezone.utc).isoformat(),
+        'subset': config.evaluation.subset,
+        'selected_scene_names': selected_names,
+        'used_scene_tokens': used_scenes,
+        'warmup_frames': warmup_frames,
+        'measured_frames': measured_frames,
+        'warmup_sample_tokens': used_tokens[:warmup_frames],
+        'measured_sample_tokens': used_tokens[warmup_frames:],
+        'seed': seed,
+        'sigma_max': experiment.flow.sigma_max,
+        'sigmas': validated_sigmas,
+        'step_counts': validated_steps,
+        'camera_batch_size': experiment.evaluation.camera_batch_size,
+        'precision': 'fp32',
+        'tf32_enabled': False,
+        'hardware': {
+            'device': str(device),
+            'device_name': torch.cuda.get_device_name(device) if device.type == 'cuda' else platform.processor(),
+            'platform': platform.platform(),
+            'torch_version': str(torch.__version__),
+            'cuda_version': torch.version.cuda,
+            'cpu_threads': torch.get_num_threads()
+        },
+        'provenance': {
+            'detector_checkpoint_sha256': source['checkpoint_sha256'],
+            'detector_contract_sha256': source['contract_sha256'],
+            'purifier_checkpoint_sha256': artifact_sha256(checkpoint)
+        },
+        'scope': {
+            'included': [
+                'host_to_device_transfer_of_resized_rgb_and_calibration',
+                'paired_gaussian_noise_draw',
+                'purifier_all_six_cameras_euler_integration_and_final_clamp',
+                'detector_imagenet_normalization_chronological_forward_decode_and_state_commit',
+                'cuda_synchronization'
+            ],
+            'excluded': [
+                'disk_io_and_jpeg_decoding',
+                'resize_preprocessing',
+                'metric_accumulation',
+                'video_encoding'
+            ]
+        },
+        'wall_seconds': wall_seconds,
+        **measured
+    }
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    _write_json(destination, report)
+    return destination
 

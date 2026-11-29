@@ -1347,6 +1347,18 @@ def test_flowpure_replay_uses_independent_processed_history(
 
     first = json.loads(reports[0].read_text())
     assert first['num_samples'] == len(dataset.sample_tokens)
+    assert first['run_name'] == 'paired-42'
+    assert first['steps'] == experiment.flow.steps
+    assert first['full_corpus'] is True
+    assert first['scene_names'] is None
+    resolved_snapshot = json.loads((Path(experiment.train.logging_dir) / 'paired-42/config.json').read_text())
+    assert resolved_snapshot['run_name'] == 'paired-42'
+    assert resolved_snapshot['steps'] == experiment.flow.steps
+    assert resolved_snapshot['setting_key'] == {
+        'sigma': experiment.flow.sigma,
+        'sigma_max': experiment.flow.sigma_max,
+        'steps': experiment.flow.steps
+    }
     assert first['saved_predictions_verified'] and first['saved_metrics_match_exactly']
     assert first['reconstruction_mse'] == pytest.approx(0.0001, rel=1e-5)
     assert first['paired']['clean_cost_absolute'] == 0
@@ -1379,10 +1391,32 @@ def test_flowpure_replay_uses_independent_processed_history(
         torch.testing.assert_close(trajectory[arm][2], trajectory[3 * arm_count + arm][2], rtol=0, atol=0)
 
     summary = summarize_flowpure_evaluations(reports, tmp_path / 'summary.json')
-    assert json.loads(summary.read_text())['seeds'] == [42, 43]
-    assert json.loads(summary.read_text())['history_diagnostic'] == history_diagnostic
+    summary_payload = json.loads(summary.read_text())
+    assert summary_payload['seeds'] == [42, 43]
+    assert summary_payload['steps'] == experiment.flow.steps
+    assert summary_payload['history_diagnostic'] == history_diagnostic
     with pytest.raises(ValueError, match='distinct'):
         summarize_flowpure_evaluations([reports[0], reports[0]], tmp_path / 'invalid.json')
+
+    if protocol == 'continuous' and not history_diagnostic:
+        subset_experiment = replace(experiment, flow=replace(experiment.flow, steps=2))
+        subset_report = evaluate_flowpure(
+            config,
+            'original',
+            subset_experiment,
+            checkpoint,
+            'subset-steps2-seed42',
+            seed=42,
+            scene_names=('a',)
+        )
+        subset_payload = json.loads(subset_report.read_text())
+        assert subset_payload['steps'] == 2
+        assert subset_payload['full_corpus'] is False
+        assert subset_payload['scene_names'] == ['a']
+        assert subset_payload['num_samples'] == 3
+        assert subset_payload['saved_predictions_verified']
+        with pytest.raises(ValueError, match='step counts'):
+            summarize_flowpure_evaluations([reports[1], subset_report], tmp_path / 'mixed-steps.json')
 
     if history_diagnostic:
         assert 'history_comparison' in first
