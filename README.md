@@ -146,10 +146,10 @@ $+0.0010$ mAP at $2.1\times$ higher total latency):
 
 | $\sigma$ | Purified-PGD mAP ($2 / 5 / 10$ st) | Lost-mAP Recovery ($2 / 5 / 10$ st) | Relative Clean Cost ($2 / 5 / 10$ st) | Total ms/frame ($2 / 5 / 10$ st) |
 | ---: | :---: | :---: | :---: | :---: |
-| $0.025$ | $0.1890 \;/\; 0.1834 \;/\; 0.1812$ | $59.29\% \;/\; 55.92\% \;/\; 54.54\%$ | $3.54\% \;/\; 2.73\% \;/\; 2.26\%$ | $893.6 \;/\; 1868.0 \;/\; 3479.9$ |
-| $\mathbf{0.05}$ | $\mathbf{0.2192 \;/\; 0.2202 \;/\; 0.2197}$ | $\mathbf{77.63\% \;/\; 78.23\% \;/\; 77.97\%}$ | $\mathbf{8.66\% \;/\; 7.04\% \;/\; 6.51\%}$ | $\mathbf{905.3 \;/\; 1874.9 \;/\; 3482.9}$ |
-| $0.10$ | $0.2070 \;/\; 0.2114 \;/\; 0.2116$ | $70.24\% \;/\; 72.91\% \;/\; 73.03\%$ | $17.86\% \;/\; 15.61\% \;/\; 15.38\%$ | $909.5 \;/\; 1867.5 \;/\; 3478.0$ |
-| $0.20$ | $0.1535 \;/\; 0.1625 \;/\; 0.1636$ | $37.75\% \;/\; 43.22\% \;/\; 43.89\%$ | $39.94\% \;/\; 36.37\% \;/\; 35.43\%$ | $910.0 \;/\; 1867.4 \;/\; 3475.7$ |
+| $0.025$ | $0.1890 \thinspace/\thinspace 0.1834 \thinspace/\thinspace 0.1812$ | $59.29\% \thinspace/\thinspace 55.92\% \thinspace/\thinspace 54.54\%$ | $3.54\% \thinspace/\thinspace 2.73\% \thinspace/\thinspace 2.26\%$ | $893.6 \thinspace/\thinspace 1868.0 \thinspace/\thinspace 3479.9$ |
+| $\mathbf{0.05}$ | $\mathbf{0.2192 \thinspace/\thinspace 0.2202 \thinspace/\thinspace 0.2197}$ | $\mathbf{77.63\% \thinspace/\thinspace 78.23\% \thinspace/\thinspace 77.97\%}$ | $\mathbf{8.66\% \thinspace/\thinspace 7.04\% \thinspace/\thinspace 6.51\%}$ | $\mathbf{905.3 \thinspace/\thinspace 1874.9 \thinspace/\thinspace 3482.9}$ |
+| $0.10$ | $0.2070 \thinspace/\thinspace 0.2114 \thinspace/\thinspace 0.2116$ | $70.24\% \thinspace/\thinspace 72.91\% \thinspace/\thinspace 73.03\%$ | $17.86\% \thinspace/\thinspace 15.61\% \thinspace/\thinspace 15.38\%$ | $909.5 \thinspace/\thinspace 1867.5 \thinspace/\thinspace 3478.0$ |
+| $0.20$ | $0.1535 \thinspace/\thinspace 0.1625 \thinspace/\thinspace 0.1636$ | $37.75\% \thinspace/\thinspace 43.22\% \thinspace/\thinspace 43.89\%$ | $39.94\% \thinspace/\thinspace 36.37\% \thinspace/\thinspace 35.43\%$ | $910.0 \thinspace/\thinspace 1867.4 \thinspace/\thinspace 3475.7$ |
 
 $$
 \text{Relative Clean Cost} = \frac{\text{mAP}_{\text{clean}} - \text{mAP}_{\text{sanitized clean}}}{\text{mAP}_{\text{clean}}}
